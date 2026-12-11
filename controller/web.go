@@ -199,13 +199,14 @@ func (s *Server) handlePutPool(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err)
 		return
 	}
-	var probe struct {
-		Name *string `json:"name"`
-	}
+	var probe map[string]json.RawMessage
 	_ = json.Unmarshal(body, &probe)
-	if probe.Name != nil && *probe.Name != name {
-		writeError(w, http.StatusBadRequest, errors.New("a pool cannot be renamed; delete it and create a new one"))
-		return
+	if raw, ok := probe["name"]; ok && string(raw) != "null" {
+		var given string
+		if json.Unmarshal(raw, &given) != nil || given != name {
+			writeError(w, http.StatusBadRequest, errors.New("a pool cannot be renamed; delete it and create a new one"))
+			return
+		}
 	}
 	applied, err := s.rec.settings.Update(func(cur *Settings) error {
 		p, ok := cur.Pool(name)
@@ -214,6 +215,11 @@ func (s *Server) handlePutPool(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := decodeStrict(body, &p); err != nil {
 			return err
+		}
+		if _, ok := probe["docker"]; !ok {
+			if _, legacy := probe["docker_socket"]; legacy {
+				p.Docker = "" // a client that only knows docker_socket: derive docker from it
+			}
 		}
 		p.Name = name
 		cur.SetPool(p)
@@ -224,7 +230,7 @@ func (s *Server) handlePutPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := applied.Pool(name)
-	s.rec.events.Infof("pool %s: runtime=%s image=%s count=%d labels=%q ephemeral=%v cache=%q", p.Name, p.Runtime, p.EffectiveImage(), p.Count, p.Labels, p.Ephemeral, p.CacheVolume)
+	s.rec.events.Infof("pool %s: runtime=%s image=%s count=%d labels=%q ephemeral=%v docker=%s cache=%q", p.Name, p.Runtime, p.EffectiveImage(), p.Count, p.Labels, p.Ephemeral, p.Docker, p.CacheVolume)
 	s.rec.Wake()
 	writeJSON(w, http.StatusOK, p)
 }

@@ -24,6 +24,10 @@ services:
             - RUNNER_RUNTIME=${RUNNER_RUNTIME:-ubuntu}
             # Optional image override for the first pool (blank = ghcr.io/oeasenet/corral/runner:<runtime>).
             - RUNNER_IMAGE=${RUNNER_IMAGE:-}
+            # How the first pool's jobs reach Docker: host (the host's socket), pool (a daemon of
+            # the pool's own) or none. POOL_DOCKER_RUNTIME=sysbox-runc runs pool daemons unprivileged.
+            - RUNNER_DOCKER=${RUNNER_DOCKER:-host}
+            - POOL_DOCKER_RUNTIME=${POOL_DOCKER_RUNTIME:-}
             # Optional shared cache for the first pool: a Docker volume (or host path) mounted at
             # /cache in every runner, with Go, npm and pip pointed at it.
             - RUNNER_CACHE_VOLUME=${RUNNER_CACHE_VOLUME:-}

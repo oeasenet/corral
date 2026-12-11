@@ -36,6 +36,7 @@ type fakeDockerAPI struct {
 	maxAlive    int
 	stopBlock   chan struct{}
 	volumes     map[string]map[string]string
+	networks    map[string]map[string]string
 }
 
 func newFakeDockerAPI() *fakeDockerAPI {
@@ -45,6 +46,7 @@ func newFakeDockerAPI() *fakeDockerAPI {
 		imageIDs:    map[string]string{DefaultRunnerImage: "sha256:current"},
 		imageLabels: map[string]map[string]string{},
 		volumes:     map[string]map[string]string{},
+		networks:    map[string]map[string]string{},
 	}
 }
 
@@ -174,6 +176,22 @@ func (f *fakeDockerAPI) CreateVolume(_ context.Context, name string, labels map[
 	if _, ok := f.volumes[name]; !ok {
 		f.volumes[name] = labels
 	}
+	return nil
+}
+
+func (f *fakeDockerAPI) EnsureNetwork(_ context.Context, name string, labels map[string]string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.networks[name]; !ok {
+		f.networks[name] = labels
+	}
+	return nil
+}
+
+func (f *fakeDockerAPI) RemoveNetwork(_ context.Context, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.networks, name)
 	return nil
 }
 

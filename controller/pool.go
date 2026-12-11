@@ -27,6 +27,13 @@ const (
 // CacheMountPath is where a pool's shared cache (CacheVolume) appears in its runners.
 const CacheMountPath = "/cache"
 
+// How a pool's runners reach Docker (Pool.Docker).
+const (
+	DockerHost = "host" // the host's daemon, through its socket (root-equivalent on the host)
+	DockerNone = "none" // no Docker at all
+	DockerPool = "pool" // a daemon of the pool's own, run by the controller (daemon.go)
+)
+
 // cacheEnv points tools whose caches are safe to share between concurrent
 // jobs at the shared cache. A pool's extra_env can override or extend it.
 var cacheEnv = []string{
@@ -57,7 +64,8 @@ type Pool struct {
 	Labels              string `json:"labels"`
 	Group               string `json:"group"`
 	Ephemeral           bool   `json:"ephemeral"`
-	DockerSocket        bool   `json:"docker_socket"`
+	Docker              string `json:"docker"`        // DockerHost, DockerNone or DockerPool
+	DockerSocket        bool   `json:"docker_socket"` // the field Docker replaces: true exactly for DockerHost
 	WorkBase            string `json:"work_base"`
 	ExtraEnv            string `json:"extra_env"`
 	GracefulStopSeconds int    `json:"graceful_stop_seconds"`
@@ -89,6 +97,14 @@ func (p Pool) Validate() error {
 	}
 	if p.EffectiveImage() == "" {
 		return fmt.Errorf("pool %s: a custom runtime needs an image", p.Name)
+	}
+	switch p.Docker {
+	case "", DockerHost, DockerNone, DockerPool: // "" is derived from DockerSocket on normalization
+	default:
+		return fmt.Errorf("pool %s: docker must be %q, %q or %q", p.Name, DockerHost, DockerNone, DockerPool)
+	}
+	if p.Docker == DockerPool && p.WorkBase != "" {
+		return fmt.Errorf("pool %s: a pool with its own Docker daemon shares its work directories with it already; leave the work base empty", p.Name)
 	}
 	if p.Count < 0 || p.Count > maxRunnerCount {
 		return fmt.Errorf("pool %s: count must be between 0 and %d", p.Name, maxRunnerCount)
@@ -140,13 +156,18 @@ func (p Pool) CacheIsVolume() bool {
 // deliberately excluded. Fields added after the first release are omitted
 // while empty, so upgrading the controller does not roll existing runners.
 func (p Pool) Generation() string {
+	ownDaemon := ""
+	if p.Docker == DockerPool {
+		ownDaemon = DockerPool
+	}
 	shape := struct {
 		Image, Labels, Group    string
 		Ephemeral, DockerSocket bool
 		WorkBase, ExtraEnv      string
 		GracefulStopSeconds     int
 		CacheVolume             string `json:",omitempty"`
-	}{p.EffectiveImage(), normalizeLabels(p.Labels), p.Group, p.Ephemeral, p.DockerSocket, p.WorkBase, p.ExtraEnv, p.GracefulStopSeconds, p.CacheVolume}
+		Docker                  string `json:",omitempty"` // only "pool": host/none are DockerSocket
+	}{p.EffectiveImage(), normalizeLabels(p.Labels), p.Group, p.Ephemeral, p.DockerSocket, p.WorkBase, p.ExtraEnv, p.GracefulStopSeconds, p.CacheVolume, ownDaemon}
 	data, _ := json.Marshal(shape)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:8])
@@ -181,5 +202,13 @@ func (p Pool) normalized() Pool {
 	p.Group = strings.TrimSpace(p.Group)
 	p.WorkBase = strings.TrimSpace(p.WorkBase)
 	p.CacheVolume = strings.TrimSpace(p.CacheVolume)
+	p.Docker = strings.ToLower(strings.TrimSpace(p.Docker))
+	if p.Docker == "" {
+		p.Docker = DockerNone
+		if p.DockerSocket {
+			p.Docker = DockerHost
+		}
+	}
+	p.DockerSocket = p.Docker == DockerHost
 	return p
 }

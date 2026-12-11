@@ -41,7 +41,7 @@ func (r *Reconciler) checkForUpdates(ctx context.Context, s Settings) {
 		r.events.Infof("latest actions/runner release: %s", v)
 	}
 	changed := 0
-	for _, image := range s.DistinctImages() {
+	for _, image := range r.imagesToPull(s) {
 		before, _ := r.docker.InspectImage(ctx, image)
 		if err := r.pullImage(ctx, image); err != nil {
 			r.events.Warnf("update check: cannot pull %s (is it in a registry the host can reach?): %v", image, err)

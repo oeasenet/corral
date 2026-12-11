@@ -19,7 +19,9 @@
 #            and OS as labels), RUNNER_OS_RELEASE (os-release path, for tests),
 #            RUNNER_WORKER_MATCH (pgrep -f pattern of an in-flight job, default
 #            Runner.Worker; tests use a unique one, because a CI host running
-#            them has a Runner.Worker of its own)
+#            them has a Runner.Worker of its own), RUNNER_WORKDIR_CLEANUP (true:
+#            delete the absolute RUNNER_WORKDIR on exit; the controller sets it
+#            when that directory is on a volume that outlives the container)
 set -euo pipefail
 
 RUNNER_HOME="${RUNNER_HOME:-/actions-runner}"
@@ -167,6 +169,13 @@ while kill -0 "$LISTENER_PID" 2>/dev/null; do
 done
 set -e
 trap - INT TERM
+
+if [ "${RUNNER_WORKDIR_CLEANUP:-false}" = "true" ]; then
+    case "$RUNNER_WORKDIR" in
+        /?*) log "Removing work directory $RUNNER_WORKDIR"; rm -rf -- "$RUNNER_WORKDIR" || true ;;
+        *) log "RUNNER_WORKDIR_CLEANUP needs an absolute RUNNER_WORKDIR; leaving '$RUNNER_WORKDIR'" ;;
+    esac
+fi
 
 if [ "$STOP_REQUESTED" -eq 1 ]; then
     log "Runner stopped"

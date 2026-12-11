@@ -75,7 +75,8 @@ EOF
     # has a real Runner.Worker, which the graceful stop would otherwise wait for.
     export RUNNER_WORKER_MATCH="Runner.Worker.corral-test-$$-$RANDOM"
     unset RUNNER_NAME RUNNER_NAME_PREFIX RUNNER_LABELS RUNNER_GROUP RUNNER_WORKDIR RUNNER_EPHEMERAL \
-        RUNNER_DISABLE_UPDATE ADDITIONAL_FLAGS ADDITIONAL_PACKAGES RUNNER_GRACEFUL_STOP_TIMEOUT GITHUB_URL
+        RUNNER_DISABLE_UPDATE ADDITIONAL_FLAGS ADDITIONAL_PACKAGES RUNNER_GRACEFUL_STOP_TIMEOUT GITHUB_URL \
+        RUNNER_WORKDIR_CLEANUP
 }
 
 teardown() {
@@ -225,6 +226,31 @@ test_additional_packages_use_apt_install_when_the_image_has_it() {
     assert_status 0
     assert_log_contains "apt-install kubectl awscli"
     assert_log_not_contains "apt-get install"
+}
+
+test_workdir_cleanup_removes_the_work_directory_on_exit() {
+    export RUNNER_WORKDIR="$TMP/shared/corral-pool-abc123" RUNNER_WORKDIR_CLEANUP=true
+    mkdir -p "$RUNNER_WORKDIR/_work/repo" "$TMP/shared/corral-pool-def456"
+    run_entrypoint
+    assert_status 0
+    [ ! -e "$RUNNER_WORKDIR" ] || fail "work directory $RUNNER_WORKDIR must be gone"
+    [ -d "$TMP/shared/corral-pool-def456" ] || fail "another runner's directory must stay"
+}
+
+test_workdir_is_kept_without_cleanup() {
+    export RUNNER_WORKDIR="$TMP/kept"
+    mkdir -p "$RUNNER_WORKDIR"
+    run_entrypoint
+    assert_status 0
+    [ -d "$RUNNER_WORKDIR" ] || fail "work directory must stay without RUNNER_WORKDIR_CLEANUP"
+}
+
+test_workdir_cleanup_ignores_a_relative_work_directory() {
+    export RUNNER_WORKDIR_CLEANUP=true # RUNNER_WORKDIR defaults to _work
+    mkdir -p "$RUNNER_HOME/_work"
+    run_entrypoint
+    assert_status 0
+    [ -d "$RUNNER_HOME/_work" ] || fail "a relative work directory must not be removed"
 }
 
 test_custom_github_url_for_enterprise() {

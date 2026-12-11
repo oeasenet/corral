@@ -40,6 +40,8 @@ type dockerAPI interface {
 	PullImage(ctx context.Context, ref string, auth *RegistryAuth) error
 	InspectImage(ctx context.Context, ref string) (ImageInfo, error)
 	CreateVolume(ctx context.Context, name string, labels map[string]string) error
+	EnsureNetwork(ctx context.Context, name string, labels map[string]string) error
+	RemoveNetwork(ctx context.Context, name string) error
 }
 
 type githubAPI interface {
@@ -59,6 +61,9 @@ type ControllerConfig struct {
 	Interval       time.Duration // reconcile interval
 	UpdateInterval time.Duration // how often pool images are pulled for updates; 0 disables
 	Flavors        []Flavor      // runner image catalog (images/*/flavor.json)
+
+	PoolDockerImage   string // image of the pools' own Docker daemons (default docker:dind)
+	PoolDockerRuntime string // OCI runtime for them (e.g. sysbox-runc); empty runs them privileged
 }
 
 type drainInfo struct {
@@ -258,12 +263,13 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 	}
 
 	byPool := map[string][]Container{}
-	var orphans []Container
+	var orphans, owned []Container
 	existing := map[string]bool{}
 	for _, c := range all {
 		if !r.ownsContainer(c) {
 			continue
 		}
+		owned = append(owned, c)
 		existing[runnerName(c)] = true
 		pool := poolOf(c, s)
 		if _, ok := s.Pool(pool); ok {
@@ -273,6 +279,10 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 		}
 	}
 	draining := r.drainingNames()
+	daemons, daemonErr := r.listDaemons(ctx)
+	if daemonErr != nil {
+		r.events.Errorf("docker: list pool daemons: %v", daemonErr)
+	}
 
 	var errs []error
 	for _, p := range s.Pools {
@@ -282,7 +292,26 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 			errs = append(errs, err)
 			continue
 		}
+		if p.Docker == DockerPool {
+			// Runners of such a pool need its daemon (and its network) first.
+			err := daemonErr
+			if err == nil {
+				var daemon *Container
+				if c, ok := daemons[p.Name]; ok {
+					daemon = &c
+				}
+				err = r.ensurePoolDaemon(ctx, p, daemon, byPool[p.Name], ghByName, ghErr == nil)
+			}
+			if err != nil {
+				r.events.Errorf("pool %s: Docker daemon: %v", p.Name, err)
+				errs = append(errs, err)
+				continue
+			}
+		}
 		errs = append(errs, r.reconcilePool(ctx, p, img.ID, byPool[p.Name], ghByName, existing, draining)...)
+	}
+	if daemonErr == nil {
+		r.retireDaemons(ctx, s, daemons, owned)
 	}
 
 	// Orphans belong to pools that no longer exist: retire one per pass, idle first.
@@ -491,7 +520,7 @@ func (r *Reconciler) buildSpec(p Pool, gen, name, token string) ContainerSpec {
 	if p.Ephemeral {
 		restart = "no"
 	}
-	return ContainerSpec{
+	spec := ContainerSpec{
 		Name:     name,
 		Image:    p.EffectiveImage(),
 		Hostname: name,
@@ -508,6 +537,10 @@ func (r *Reconciler) buildSpec(p Pool, gen, name, token string) ContainerSpec {
 		RestartPolicy: restart,
 		StopTimeout:   p.GracefulStopSeconds + 60,
 	}
+	if p.Docker == DockerPool {
+		r.wirePoolDocker(&spec, p.Name, name)
+	}
+	return spec
 }
 
 // mergeEnv adds KEY=value entries to env; a key that is already there gets
@@ -683,13 +716,25 @@ var errPullInProgress = errors.New("a pull is already in progress")
 func (r *Reconciler) poolImages(poolName string) ([]string, error) {
 	s := r.settings.Get()
 	if poolName == "" {
-		return s.DistinctImages(), nil
+		return r.imagesToPull(s), nil
 	}
 	p, ok := s.Pool(poolName)
 	if !ok {
 		return nil, fmt.Errorf("no pool named %q", poolName)
 	}
+	if p.Docker == DockerPool {
+		return []string{p.EffectiveImage(), r.daemonImage()}, nil
+	}
 	return []string{p.EffectiveImage()}, nil
+}
+
+// imagesToPull is every pool image, plus the daemon image when a pool runs its own daemon.
+func (r *Reconciler) imagesToPull(s Settings) []string {
+	images := s.DistinctImages()
+	if needsDaemonImage(s) {
+		images = append(images, r.daemonImage())
+	}
+	return images
 }
 
 // PullAndRoll pulls the image of one pool (or of every pool when poolName is
@@ -768,6 +813,10 @@ type PoolView struct {
 	Running        int          `json:"running"`
 	Busy           int          `json:"busy"`
 	Runners        []RunnerView `json:"runners"`
+	// The pool's own Docker daemon (Docker "pool"): its container state, or
+	// "missing"; outdated until it is replaced while the pool is idle.
+	DockerDaemon         string `json:"docker_daemon,omitempty"`
+	DockerDaemonOutdated bool   `json:"docker_daemon_outdated,omitempty"`
 }
 
 // State is everything the UI needs.
@@ -831,6 +880,12 @@ func (r *Reconciler) Snapshot(ctx context.Context) (State, error) {
 
 	views := map[string]*PoolView{}
 	images := map[string]ImageInfo{}
+	var daemons map[string]Container
+	var daemonImage ImageInfo
+	if needsDaemonImage(s) {
+		daemons, _ = r.listDaemons(ctx)
+		daemonImage, _ = r.docker.InspectImage(ctx, r.daemonImage())
+	}
 	for _, p := range s.Pools {
 		img, done := images[p.EffectiveImage()]
 		if !done {
@@ -840,6 +895,13 @@ func (r *Reconciler) Snapshot(ctx context.Context) (State, error) {
 		views[p.Name] = &PoolView{
 			Pool: p, EffectiveImage: p.EffectiveImage(), Generation: p.Generation(),
 			Flavor: img.Labels[labelFlavor], RunnerVersion: img.Labels[labelRunnerVersion], Runners: []RunnerView{},
+		}
+		if p.Docker == DockerPool {
+			views[p.Name].DockerDaemon = "missing"
+			if d, ok := daemons[p.Name]; ok {
+				views[p.Name].DockerDaemon = d.State
+				views[p.Name].DockerDaemonOutdated = isStale(d, r.daemonGeneration(), daemonImage.ID)
+			}
 		}
 	}
 

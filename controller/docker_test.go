@@ -402,3 +402,93 @@ func TestCreateVolume_SendsNameAndLabels(t *testing.T) {
 		t.Errorf("create volume body %s (%v)", f.last().Body, err)
 	}
 }
+
+func TestCreateContainer_DaemonOptions(t *testing.T) {
+	fd := newFakeDocker(t, func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"Id":"d1"}`)
+		return true
+	})
+	spec := ContainerSpec{
+		Name: "corral-p-docker", Image: "docker:dind", Cmd: []string{"dockerd", "--host=unix:///run/corral-docker/docker.sock"},
+		Privileged: true, NetworkMode: "corral-p", NetworkAliases: []string{"docker"},
+	}
+	if _, err := fd.client(t).CreateContainer(context.Background(), spec); err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Cmd        []string
+		HostConfig struct {
+			Privileged  bool
+			Runtime     string
+			NetworkMode string
+		}
+		NetworkingConfig struct {
+			EndpointsConfig map[string]struct{ Aliases []string }
+		}
+	}
+	if err := json.Unmarshal(fd.last().Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Cmd) != 2 || !body.HostConfig.Privileged || body.HostConfig.Runtime != "" || body.HostConfig.NetworkMode != "corral-p" {
+		t.Errorf("body: %s", fd.last().Body)
+	}
+	if a := body.NetworkingConfig.EndpointsConfig["corral-p"].Aliases; len(a) != 1 || a[0] != "docker" {
+		t.Errorf("aliases: %s", fd.last().Body)
+	}
+
+	// A runner: no command, no privileges, no networking config at all.
+	if _, err := fd.client(t).CreateContainer(context.Background(), ContainerSpec{Name: "r", Image: "img"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"Cmd"`, `"Privileged"`, `"Runtime"`, `"NetworkMode"`, `"NetworkingConfig"`} {
+		if strings.Contains(string(fd.last().Body), field) {
+			t.Errorf("a plain runner must not send %s: %s", field, fd.last().Body)
+		}
+	}
+}
+
+func TestEnsureNetwork_CreatesOnlyWhenMissing(t *testing.T) {
+	exists := false
+	created := 0
+	fd := newFakeDocker(t, func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1.44/networks/corral-p":
+			if exists {
+				_, _ = io.WriteString(w, `{"Name":"corral-p"}`)
+			} else {
+				http.Error(w, `{"message":"network corral-p not found"}`, http.StatusNotFound)
+			}
+			return true
+		case r.Method == http.MethodPost && r.URL.Path == "/v1.44/networks/create":
+			created++
+			exists = true
+			w.WriteHeader(http.StatusCreated)
+			_, _ = io.WriteString(w, `{"Id":"n1"}`)
+			return true
+		case r.Method == http.MethodDelete && r.URL.Path == "/v1.44/networks/corral-p":
+			if !exists {
+				http.Error(w, `{"message":"not found"}`, http.StatusNotFound)
+				return true
+			}
+			exists = false
+			w.WriteHeader(http.StatusNoContent)
+			return true
+		}
+		return false
+	})
+	c := fd.client(t)
+	for range 2 {
+		if err := c.EnsureNetwork(context.Background(), "corral-p", map[string]string{"corral.pool": "p"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if created != 1 {
+		t.Errorf("network created %d times, want once", created)
+	}
+	for range 2 { // the second delete finds nothing, which is fine
+		if err := c.RemoveNetwork(context.Background(), "corral-p"); err != nil {
+			t.Errorf("RemoveNetwork: %v", err)
+		}
+	}
+}

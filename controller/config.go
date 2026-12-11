@@ -104,6 +104,8 @@ func loadControllerConfig(environ []string) (controllerEnv, error) {
 	if v := get("RUNNER_DOCKER_SOCKET_PATH"); v != "" {
 		cfg.DockerSocket = v
 	}
+	cfg.PoolDockerImage = get("POOL_DOCKER_IMAGE")
+	cfg.PoolDockerRuntime = get("POOL_DOCKER_RUNTIME")
 	if u := get("REGISTRY_USERNAME"); u != "" {
 		cfg.RegistryAuth = &RegistryAuth{Username: u, Password: get("REGISTRY_PASSWORD")}
 	}

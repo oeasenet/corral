@@ -29,7 +29,7 @@ var envKeyPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 var reservedEnv = map[string]bool{
 	"RUNNER_TOKEN": true, "RUNNER_NAME": true, "RUNNER_REGISTER_TO": true, "RUNNER_LABELS": true,
 	"RUNNER_GROUP": true, "RUNNER_EPHEMERAL": true, "RUNNER_DISABLE_UPDATE": true,
-	"RUNNER_GRACEFUL_STOP_TIMEOUT": true, "RUNNER_WORKDIR": true, "GITHUB_URL": true,
+	"RUNNER_GRACEFUL_STOP_TIMEOUT": true, "RUNNER_WORKDIR": true, "RUNNER_WORKDIR_CLEANUP": true, "GITHUB_URL": true,
 }
 
 func envLookup(environ []string) func(string) string {
@@ -81,6 +81,7 @@ func SettingsFromEnv(environ []string) Settings {
 	p.Group = get("RUNNER_GROUP")
 	p.Ephemeral = parseBool(get("RUNNER_EPHEMERAL"), false)
 	p.DockerSocket = parseBool(get("RUNNER_DOCKER_SOCKET"), true)
+	p.Docker = strings.ToLower(get("RUNNER_DOCKER")) // host, none or pool; wins over RUNNER_DOCKER_SOCKET
 	p.WorkBase = get("RUNNER_WORK_BASE")
 	p.CacheVolume = get("RUNNER_CACHE_VOLUME")
 	if n, err := strconv.Atoi(get("RUNNER_GRACEFUL_STOP_TIMEOUT")); err == nil {

@@ -120,7 +120,9 @@ The dashboard has no login by default (it is meant to sit behind your firewall).
   runners, with Go, golangci-lint, npm and pip pointed at it: a module is downloaded once per host, not
   once per runner and again after every image update ([below](#shared-cache)).
 - **Docker in jobs.** The host's Docker socket is mounted into runners by default, so jobs can build and
-  run images; a *host work directory base* makes `docker run -v $PWD:…` inside jobs work too.
+  run images; a *host work directory base* makes `docker run -v $PWD:…` inside jobs work too. Or give a
+  pool a Docker daemon of its own, so its images, build cache and containers stay apart from the host's
+  and other pools' ([below](#docker-in-jobs)).
 - **One binary, no dependencies.** Go standard library only, a small Alpine image, `linux/amd64` and
   `linux/arm64`. Settings live in one JSON file; the JSON API does everything the UI does.
 
@@ -133,6 +135,7 @@ The dashboard has no login by default (it is meant to sit behind your firewall).
 | kill one specific runner      | **Destroy** on its row (waits for its job, removes it, lowers its pool's count by one)   |
 | get a fresh one               | **Recreate** (same, but keeps the count)                                                 |
 | change labels, group, image…  | open *Pool settings*, save: runners roll one at a time, idle ones first                  |
+| keep a pool off the host's Docker | *Pool settings* → Docker: the pool's own daemon, or none                             |
 | update to a new runner image  | happens by itself; **Pull & roll** / **Pull all** do it right now                        |
 | see what happened             | *Events* (also on `docker compose logs`)                                                 |
 | stop everything               | scale pools to 0 (drains all), then `make down`; the controller can restart any time — runners keep working without it |
@@ -157,7 +160,7 @@ up the latest `actions/runner` release, which the header shows next to what your
 | `GITHUB_OWNER` / `RUNNER_REGISTER_TO` | Organization, or `owner/repo` for repository runners. **One is required.** | – |
 | `ADMIN_PASSWORD` | Optional dashboard/API password (user `admin`); unset = no authentication. | – |
 | `RUNNER_RUNTIME` | Runtime of the first pool: a flavor name or `custom` (first start only). | `ubuntu` |
-| `RUNNER_COUNT`, `RUNNER_LABELS`, `RUNNER_GROUP`, `RUNNER_IMAGE`, `RUNNER_EPHEMERAL`, `RUNNER_DOCKER_SOCKET`, `RUNNER_WORK_BASE`, `RUNNER_CACHE_VOLUME`, `RUNNER_EXTRA_ENV`, `RUNNER_GRACEFUL_STOP_TIMEOUT` | The first pool's initial settings (first start only); `RUNNER_IMAGE` is an optional image override. | `2`, –, –, –, `false`, `true`, –, –, –, `900` |
+| `RUNNER_COUNT`, `RUNNER_LABELS`, `RUNNER_GROUP`, `RUNNER_IMAGE`, `RUNNER_EPHEMERAL`, `RUNNER_DOCKER`, `RUNNER_WORK_BASE`, `RUNNER_CACHE_VOLUME`, `RUNNER_EXTRA_ENV`, `RUNNER_GRACEFUL_STOP_TIMEOUT` | The first pool's initial settings (first start only); `RUNNER_IMAGE` is an optional image override; `RUNNER_DOCKER` is `host`, `pool` or `none` (the older `RUNNER_DOCKER_SOCKET=true/false` still works). | `2`, –, –, –, `false`, `host`, –, –, –, `900` |
 | `AUTO_UPDATE` | Pull pool images periodically and roll runners built from older ones. | `true` |
 | `UPDATE_CHECK_INTERVAL` | How often; `0` disables the automatic check. | `1h` |
 | `RUNNER_NAME_PREFIX` | Runner names are `<prefix>-<pool>-<6 hex>`. Give each host its own prefix when several corrals register to the same organization or repository: a controller deletes offline registrations with its prefix that have no container on its host. | `corral` |
@@ -165,6 +168,8 @@ up the latest `actions/runner` release, which the header shows next to what your
 | `DOCKER_HOST` | Daemon address (`unix://…` or `tcp://…`). | `unix:///var/run/docker.sock` |
 | `DOCKER_API_VERSION` | Engine API version to use instead of negotiating one (the daemon's newest, up to the newest corral is tested with). | negotiated |
 | `RUNNER_DOCKER_SOCKET_PATH` | Host socket path mounted into runners. | `/var/run/docker.sock` |
+| `POOL_DOCKER_IMAGE` | Image of the Docker daemons of pools with `docker: pool`. | `docker:dind` |
+| `POOL_DOCKER_RUNTIME` | OCI runtime for those daemons, e.g. `sysbox-runc`; empty runs them `--privileged` ([Docker in jobs](#docker-in-jobs)). | – |
 | `RECONCILE_INTERVAL` | Loop period. | `30s` |
 | `FLAVORS_DIR` | The flavor catalog (baked into the image; `../images` when running from source). | `/etc/corral/images` |
 | `GITHUB_URL`, `GITHUB_API_URL` | GitHub Enterprise Server: `https://ghe.example.com`, `https://ghe.example.com/api/v3`. | github.com |
@@ -174,8 +179,10 @@ up the latest `actions/runner` release, which the header shows next to what your
 
 `runtime` (a flavor or `custom`), `image` (override; blank = `ghcr.io/oeasenet/corral/runner:<runtime>`,
 pin e.g. `…:ubuntu-2.339.0`), `count`, `labels` (comma-separated, added to the automatic ones), `group`
-(organization runner group), `ephemeral`, `docker_socket`, `work_base` (absolute host path; each runner
-gets `<work_base>/<name>` bound at the identical path), `cache_volume` (a Docker volume name or an
+(organization runner group), `ephemeral`, `docker` (`host`, `pool` or `none`, see
+[Docker in jobs](#docker-in-jobs); the older boolean `docker_socket` is still accepted), `work_base`
+(absolute host path; each runner gets `<work_base>/<name>` bound at the identical path; not with
+`docker: pool`, which shares work directories with its daemon by itself), `cache_volume` (a Docker volume name or an
 absolute host path mounted at `/cache`; see [Shared cache](#shared-cache)), `extra_env` (`KEY=value` per
 line, e.g. `ADDITIONAL_PACKAGES=kubectl`; it can override the cache defaults),
 `graceful_stop_seconds` (how long a stopping runner waits for its job). Changing anything but `count`
@@ -213,6 +220,48 @@ daemon, so:
 - give the daemon's build cache room in `/etc/docker/daemon.json`, sized to the disk, e.g.
   `"builder": {"gc": {"enabled": true, "defaultKeepStorage": "60GB"}}`;
 - keep such pools persistent: ephemeral mode starts every job with a cold container.
+
+### Docker in jobs
+
+A pool's `docker` setting decides how its jobs reach Docker:
+
+| `docker` | Jobs get | Shared with |
+|---|---|---|
+| `host` (default) | the host's daemon through its socket | the host, the controller and every other `host` pool |
+| `pool` | a daemon of the pool's own, run by the controller | the pool's runners only |
+| `none` | no Docker | – |
+
+With `pool`, the controller runs one `docker:dind` container per pool (`<prefix>-<pool>-docker`) and
+points the pool's runners at it with `DOCKER_HOST`. It serves its API only on a unix socket in a volume
+shared with those runners; nothing listens on TCP. Its `/var/lib/docker` is the volume
+`<prefix>-<pool>-docker`, so the pool's images and build cache, which the daemon's own BuildKit keeps
+between jobs, survive runner and daemon recreation. Runners keep their work directories in the volume
+`<prefix>-<pool>-work`, mounted at the same path in the daemon, so `docker run -v "$PWD":/src …` sees the
+checkout. Daemon and runners share the network `<prefix>-<pool>`, on which the daemon is called `docker`:
+a port a job publishes is reachable as `docker:<port>`. The dashboard shows the daemon's state on the
+pool. It is updated with the hourly image check like the runner images, but replaced only while none of
+the pool's runners is busy; switching the pool to another mode removes the daemon once its last runner
+is gone and keeps the volumes (`docker volume rm <prefix>-<pool>-docker <prefix>-<pool>-work
+<prefix>-<pool>-docker-run` deletes them). Job containers (`container:` in a workflow) run there too, but
+JavaScript actions inside them need the runner's bundled Node.js, which the daemon cannot see.
+
+How strong the boundary is depends on how the daemon runs:
+
+- **Privileged `docker:dind`** (the default) keeps each pool's images, build cache and containers apart
+  from the host's and other pools'. It is not a security boundary against hostile jobs: a job that can
+  start privileged containers on that daemon can still reach the host.
+- **The same daemon under [Sysbox](https://github.com/nestybox/sysbox)** (`POOL_DOCKER_RUNTIME=sysbox-runc`
+  once Sysbox is installed on the host) runs unprivileged, which makes it a real boundary.
+- **A virtual machine per trust level**, each with its own corral, is the strongest and the heaviest.
+
+To split one host by trust:
+
+- Pools that run third-party code on the runner (`npm ci`, `bun install` and `pip install` run package
+  scripts) get `docker: none`, or `pool` under Sysbox, and ideally `ephemeral`.
+- A separate pool with the host's daemon (or its own) serves only jobs that run your own code, such as
+  release builds. GitHub runner groups can limit a pool to repositories on every plan, but to specific
+  workflows only on GitHub Enterprise; on other plans any workflow of an allowed repository, a pull
+  request's included, can target any pool by its labels.
 
 ### API
 
@@ -307,7 +356,9 @@ and base images current.
 ## Security notes
 
 - The controller and (by default) the runners have the host's Docker socket: root-equivalent on that
-  host. Treat the runner host as part of your CI trust boundary and only run trusted workflows on it.
+  host. Treat the runner host as part of your CI trust boundary and only run trusted workflows on it,
+  or give pools that run untrusted code `docker: none`, or a daemon of their own under Sysbox
+  ([Docker in jobs](#docker-in-jobs)); a privileged pool daemon separates data, not privileges.
 - The dashboard is unauthenticated by default: keep it behind your firewall, set `ADMIN_PASSWORD`, or
   bind it to `127.0.0.1`. Anyone who can reach it can scale runners and read events. Browsers cannot be
   made to change anything from another site (cross-origin requests that change state are rejected), and

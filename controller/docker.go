@@ -128,14 +128,19 @@ type Container struct {
 
 // ContainerSpec describes a container to create.
 type ContainerSpec struct {
-	Name          string
-	Image         string
-	Hostname      string
-	Env           []string
-	Labels        map[string]string
-	Binds         []string
-	RestartPolicy string // "no", "unless-stopped", ...
-	StopTimeout   int    // seconds Docker waits after SIGTERM before SIGKILL
+	Name           string
+	Image          string
+	Hostname       string
+	Cmd            []string // empty: the image's
+	Env            []string
+	Labels         map[string]string
+	Binds          []string
+	RestartPolicy  string   // "no", "unless-stopped", ...
+	StopTimeout    int      // seconds Docker waits after SIGTERM before SIGKILL
+	Privileged     bool     // full access to the host's devices and kernel features
+	Runtime        string   // OCI runtime, e.g. sysbox-runc; empty: the daemon's default
+	NetworkMode    string   // a network name; empty: the default bridge
+	NetworkAliases []string // extra DNS names on NetworkMode
 }
 
 // RegistryAuth is sent as X-Registry-Auth when pulling from a private registry.
@@ -316,22 +321,39 @@ func (c *DockerClient) CreateContainer(ctx context.Context, spec ContainerSpec) 
 	type restartPolicy struct {
 		Name string
 	}
+	type endpoint struct {
+		Aliases []string `json:",omitempty"`
+	}
+	type networking struct {
+		EndpointsConfig map[string]endpoint
+	}
 	body := struct {
 		Image       string
 		Hostname    string            `json:",omitempty"`
+		Cmd         []string          `json:",omitempty"`
 		Env         []string          `json:",omitempty"`
 		Labels      map[string]string `json:",omitempty"`
 		StopTimeout *int              `json:",omitempty"`
 		HostConfig  struct {
 			Binds         []string `json:",omitempty"`
 			RestartPolicy restartPolicy
+			Privileged    bool   `json:",omitempty"`
+			Runtime       string `json:",omitempty"`
+			NetworkMode   string `json:",omitempty"`
 		}
-	}{Image: spec.Image, Hostname: spec.Hostname, Env: spec.Env, Labels: spec.Labels}
+		NetworkingConfig *networking `json:",omitempty"`
+	}{Image: spec.Image, Hostname: spec.Hostname, Cmd: spec.Cmd, Env: spec.Env, Labels: spec.Labels}
 	if spec.StopTimeout > 0 {
 		t := spec.StopTimeout
 		body.StopTimeout = &t
 	}
 	body.HostConfig.Binds = spec.Binds
+	body.HostConfig.Privileged = spec.Privileged
+	body.HostConfig.Runtime = spec.Runtime
+	body.HostConfig.NetworkMode = spec.NetworkMode
+	if spec.NetworkMode != "" && len(spec.NetworkAliases) > 0 {
+		body.NetworkingConfig = &networking{EndpointsConfig: map[string]endpoint{spec.NetworkMode: {Aliases: spec.NetworkAliases}}}
+	}
 	body.HostConfig.RestartPolicy = restartPolicy{Name: spec.RestartPolicy}
 	if body.HostConfig.RestartPolicy.Name == "" {
 		body.HostConfig.RestartPolicy.Name = "no"
@@ -481,6 +503,45 @@ func (c *DockerClient) CreateVolume(ctx context.Context, name string, labels map
 	}{Name: name, Labels: labels}
 	resp, err := c.do(ctx, http.MethodPost, "/volumes/create", nil, body, nil)
 	if err != nil {
+		return err
+	}
+	closeBody(resp)
+	return nil
+}
+
+// EnsureNetwork creates a bridge network unless one with that name exists.
+func (c *DockerClient) EnsureNetwork(ctx context.Context, name string, labels map[string]string) error {
+	resp, err := c.do(ctx, http.MethodGet, "/networks/"+url.PathEscape(name), nil, nil, nil)
+	if err == nil {
+		closeBody(resp)
+		return nil
+	}
+	if !isDockerStatus(err, http.StatusNotFound) {
+		return err
+	}
+	body := struct {
+		Name   string
+		Driver string
+		Labels map[string]string `json:",omitempty"`
+	}{Name: name, Driver: "bridge", Labels: labels}
+	resp, err = c.do(ctx, http.MethodPost, "/networks/create", nil, body, nil)
+	if err != nil {
+		if isDockerStatus(err, http.StatusConflict) {
+			return nil // created meanwhile
+		}
+		return err
+	}
+	closeBody(resp)
+	return nil
+}
+
+// RemoveNetwork deletes a network; a missing one is not an error.
+func (c *DockerClient) RemoveNetwork(ctx context.Context, name string) error {
+	resp, err := c.do(ctx, http.MethodDelete, "/networks/"+url.PathEscape(name), nil, nil, nil)
+	if err != nil {
+		if isDockerStatus(err, http.StatusNotFound) {
+			return nil
+		}
 		return err
 	}
 	closeBody(resp)

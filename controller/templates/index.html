@@ -221,6 +221,16 @@ const TABLE_HEAD = '<thead><tr><th>Runner</th><th>Container</th><th>GitHub</th><
 function runtimeOptions(selected) {
     return (current.runtimes || []).map(rt => '<option value="' + esc(rt.name) + '"' + (rt.name === selected ? ' selected' : '') + '>' + esc(rt.label) + '</option>').join('');
 }
+const DOCKER_MODES = [['host', "Host's daemon (socket)"], ['pool', "Pool's own daemon (dind)"], ['none', 'No Docker']];
+function dockerOptions(selected) {
+    return DOCKER_MODES.map(([v, label]) => '<option value="' + v + '"' + (v === selected ? ' selected' : '') + '>' + esc(label) + '</option>').join('');
+}
+function daemonPill(p) {
+    if (p.docker !== 'pool') return '';
+    const state = p.docker_daemon || 'missing';
+    const cls = state === 'running' ? (p.docker_daemon_outdated ? 'warn' : 'info') : state === 'missing' || state === 'created' ? 'gray' : 'bad';
+    return pill(cls, 'own docker · ' + state + (p.docker_daemon_outdated ? ' · outdated' : ''));
+}
 function runtimeLabel(name) { return (current.runtimes || []).find(r => r.name === name)?.label || name; }
 function poolForm(p) {
     return '<form class="pool-form" data-pool="' + esc(p.name) + '">' +
@@ -231,8 +241,8 @@ function poolForm(p) {
         '<label>Graceful stop (seconds) <input type="number" name="graceful_stop_seconds" min="0" value="' + esc(p.graceful_stop_seconds) + '"></label>' +
         '<label>Host work directory base <span class="hint">optional; enables volume mounts inside jobs</span><input type="text" name="work_base" value="' + esc(p.work_base) + '"></label>' +
         '<label>Shared cache <span class="hint">Docker volume or host path at /cache in every runner (Go, npm, pip); empty = off</span><input type="text" name="cache_volume" placeholder="e.g. corral-cache" value="' + esc(p.cache_volume) + '"></label>' +
+        '<label>Docker <span class="hint">the host&#39;s daemon is root-equivalent on the host</span><select name="docker">' + dockerOptions(p.docker) + '</select></label>' +
         '<label class="full">Extra environment <span class="hint">KEY=value per line</span><textarea name="extra_env">' + esc(p.extra_env) + '</textarea></label>' +
-        '<label class="check"><input type="checkbox" name="docker_socket"' + (p.docker_socket ? ' checked' : '') + '> Mount the host Docker socket</label>' +
         '<label class="check"><input type="checkbox" name="ephemeral"' + (p.ephemeral ? ' checked' : '') + '> Ephemeral (one job per container)</label>' +
         '<div class="row"><button type="submit" class="btn primary">Save</button><button type="button" class="btn danger" data-delete="' + esc(p.name) + '">Delete pool</button><span class="hint">Changes that reshape runners roll them one at a time.</span></div></form>';
 }
@@ -240,7 +250,7 @@ function poolHead(p) {
     const latest = current.latest_runner_version;
     let ver = '';
     if (p.runner_version) ver = latest && latest !== p.runner_version ? pill('warn', 'runner ' + p.runner_version + ' · ' + latest + ' pending') : pill('gray', 'runner ' + p.runner_version + (latest ? ' · latest' : ''));
-    return '<div class="title"><h2>' + esc(p.name) + '</h2>' + tag('accent', runtimeLabel(p.runtime)) + '<span class="image mono">' + esc(p.effective_image) + '</span>' + ver + '</div>' +
+    return '<div class="title"><h2>' + esc(p.name) + '</h2>' + tag('accent', runtimeLabel(p.runtime)) + '<span class="image mono">' + esc(p.effective_image) + '</span>' + ver + daemonPill(p) + '</div>' +
         '<div class="actions"><span class="hint-inline">' + p.running + ' running' + (p.busy ? ', ' + p.busy + ' busy' : '') + '</span>' +
         '<span class="stepper"><button data-scale="-1" data-pool="' + esc(p.name) + '" title="One runner fewer">−</button><span title="Desired runners">' + p.count + '</span><button data-scale="1" data-pool="' + esc(p.name) + '" title="One runner more">+</button></span>' +
         '<button class="btn small" data-pull="' + esc(p.name) + '">Pull &amp; roll</button></div>';
@@ -321,7 +331,7 @@ document.addEventListener('submit', (ev) => {
         act('PUT', '/api/pools/' + encodeURIComponent(f.dataset.pool), 'Pool saved', {
             runtime: f.runtime.value, image: f.image.value, labels: f.labels.value, group: f.group.value,
             graceful_stop_seconds: parseInt(f.graceful_stop_seconds.value, 10) || 0, work_base: f.work_base.value,
-            cache_volume: f.cache_volume.value, extra_env: f.extra_env.value, docker_socket: f.docker_socket.checked, ephemeral: f.ephemeral.checked,
+            cache_volume: f.cache_volume.value, extra_env: f.extra_env.value, docker: f.docker.value, ephemeral: f.ephemeral.checked,
         });
     }
 });
