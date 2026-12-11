@@ -365,3 +365,18 @@ func TestAPIState_ListsAreNeverNull(t *testing.T) {
 		}
 	}
 }
+
+func TestDashboard_ThemeFromCookie(t *testing.T) {
+	h, _, _, _ := newTestServer(t, "")
+	for cookie, want := range map[string]string{"": `<html lang="en">`, "dark": `<html lang="en" data-theme="dark">`, "light": `<html lang="en" data-theme="light">`, "neon\"x": `<html lang="en">`} {
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		if cookie != "" {
+			req.AddCookie(&http.Cookie{Name: "corral_theme", Value: cookie})
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("cookie %q: page must start with %s", cookie, want)
+		}
+	}
+}

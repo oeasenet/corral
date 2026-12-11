@@ -35,6 +35,7 @@ type dashboardData struct {
 	State
 	StateJSON template.JS
 	Nonce     string
+	Theme     string // "light" or "dark" when the visitor pinned one; empty follows the system
 }
 
 func NewServer(rec *Reconciler, adminPassword string) (*Server, error) {
@@ -133,7 +134,7 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	safe := strings.ReplaceAll(string(raw), "</", `<\/`)
 	nonce := newNonce()
 	var buf bytes.Buffer
-	data := dashboardData{State: st, StateJSON: template.JS(safe), Nonce: nonce} //nolint:gosec // G203: JSON from json.Marshal with "</" escaped
+	data := dashboardData{State: st, StateJSON: template.JS(safe), Nonce: nonce, Theme: themeFrom(r)} //nolint:gosec // G203: JSON from json.Marshal with "</" escaped
 	if err := s.tmpl.Execute(&buf, data); err != nil {
 		log.Printf("render dashboard: %v", err)
 		http.Error(w, "failed to render dashboard", http.StatusInternalServerError)
@@ -143,6 +144,15 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; "+
 		"connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 	_, _ = buf.WriteTo(w)
+}
+
+// themeFrom reads the theme the dashboard's toggle remembered, so the page is
+// drawn in it from the first paint.
+func themeFrom(r *http.Request) string {
+	if c, err := r.Cookie("corral_theme"); err == nil && (c.Value == "light" || c.Value == "dark") {
+		return c.Value
+	}
+	return ""
 }
 
 // newNonce returns a fresh random value for the page's Content-Security-Policy.

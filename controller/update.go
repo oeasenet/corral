@@ -50,7 +50,11 @@ func (r *Reconciler) checkForUpdates(ctx context.Context, s Settings) {
 		after, _ := r.docker.InspectImage(ctx, image)
 		if after.ID != "" && after.ID != before.ID {
 			changed++
-			r.events.Infof("%s: new image %s (runner %s); outdated runners are replaced as they go idle", image, shortID(after.ID), after.Labels[labelRunnerVersion])
+			what := shortID(after.ID)
+			if v := after.Labels[labelRunnerVersion]; v != "" {
+				what += " (runner " + v + ")"
+			}
+			r.events.Infof("%s: new image %s; containers on the older one are replaced as they go idle", image, what)
 		}
 	}
 	if changed > 0 {

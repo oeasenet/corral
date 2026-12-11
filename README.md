@@ -8,7 +8,8 @@
 corral is a small controller that talks to the Docker daemon on the machine it runs on, keeps the
 runner containers you asked for registered with GitHub, replaces broken or outdated ones without
 interrupting jobs, keeps their images on the latest `actions/runner` release by itself, and gives you a
-plain web UI and JSON API to change all of that at runtime.
+web dashboard (light and dark, following your system unless you pick one) and a JSON API to change all
+of that at runtime.
 
 ```mermaid
 graph LR

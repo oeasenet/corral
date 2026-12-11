@@ -1,181 +1,267 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en"{{if .Theme}} data-theme="{{.Theme}}"{{end}}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>corral · {{.Target}}</title>
 <style nonce="{{.Nonce}}">
-/* corral dashboard — light only. Calm control-panel look: soft gray page, white
-   cards with hairline borders, one purple accent, pastel status pills. The only
-   gradient is the brand mark. System fonts, no external assets. */
+/* corral dashboard. One set of semantic tokens, each defined once for both
+   themes with light-dark(); the theme follows the system unless the toggle
+   pinned one (data-theme on <html>, from a cookie, so the page never flashes).
+   System fonts, no external assets, nothing inline outside this element. */
 :root {
-    --bg: #f6f7f9; --card: #ffffff; --border: #e5e7eb; --border-strong: #d1d5db;
-    --text: #111827; --text-2: #374151; --muted: #6b7280; --faint: #9ca3af;
-    --accent: #7461f9; --accent-ink: #ffffff; --accent-hover: #6653e8; --accent-soft: #f3f1ff; --accent-line: #d9d3ff;
-    --ok-bg: #d1fae5; --ok: #065f46; --info-bg: #dbeafe; --info: #1e40af;
-    --warn-bg: #fef3c7; --warn: #92400e; --bad-bg: #fee2e2; --bad: #991b1b; --gray-bg: #f3f4f6; --gray: #4b5563;
-    --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .1);
-    --radius: 10px;
+    color-scheme: light dark;
+    --bg:            light-dark(#f6f7f9, #0c0e13);
+    --surface:       light-dark(#ffffff, #14171e);
+    --surface-2:     light-dark(#f9fafb, #191d26);
+    --surface-3:     light-dark(#f2f4f7, #1f2430);
+    --border:        light-dark(#e6e8ec, #252a36);
+    --border-strong: light-dark(#d3d7de, #323948);
+    --text:          light-dark(#111827, #e8eaf0);
+    --text-2:        light-dark(#374151, #c4c9d4);
+    --muted:         light-dark(#6b7280, #8d95a8);
+    --faint:         light-dark(#9ca3af, #5f6779);
+    --accent:        light-dark(#6d5dfc, #8f84ff);
+    --accent-hover:  light-dark(#5b4ae8, #a39aff);
+    --accent-ink:    #ffffff;
+    --accent-soft:   light-dark(#f1efff, rgb(143 132 255 / .14));
+    --ring:          light-dark(rgb(109 93 252 / .28), rgb(143 132 255 / .38));
+    --ok:      light-dark(#15803d, #4ade80);  --ok-bg:      light-dark(#dcfce7, rgb(34 197 94 / .14));
+    --info:    light-dark(#1d4ed8, #93c5fd);  --info-bg:    light-dark(#dbeafe, rgb(59 130 246 / .16));
+    --warn:    light-dark(#a16207, #fcd34d);  --warn-bg:    light-dark(#fef3c7, rgb(245 158 11 / .15));
+    --bad:     light-dark(#b91c1c, #fca5a5);  --bad-bg:     light-dark(#fee2e2, rgb(239 68 68 / .15));
+    --neutral: light-dark(#4b5563, #c1c7d2);  --neutral-bg: light-dark(#f1f3f6, rgb(148 163 184 / .13));
+    --shadow: light-dark(0 1px 2px rgb(16 24 40 / .05), 0 0 0 transparent);
+    --shadow-lg: light-dark(0 10px 30px rgb(16 24 40 / .12), 0 10px 30px rgb(0 0 0 / .5));
+    --radius-sm: 6px; --radius: 8px; --radius-lg: 12px;
+    --font: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
 }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
 * { box-sizing: border-box; margin: 0; padding: 0; }
-html { font-size: 14px; }
-body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: var(--text); background: var(--bg); line-height: 1.5; -webkit-font-smoothing: antialiased; }
+html { font-size: 14px; -webkit-text-size-adjust: 100%; }
+body { font-family: var(--font); color: var(--text); background: var(--bg); line-height: 1.5; -webkit-font-smoothing: antialiased; }
 a { color: var(--accent); text-decoration: none; }
 a:hover { text-decoration: underline; }
-code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.92em; }
-h1, h2, h3 { font-weight: 600; letter-spacing: -0.01em; }
+svg { display: block; flex: none; }
+.mono { font-family: var(--mono); font-size: .92em; }
+.muted { color: var(--muted); }
+.num { font-variant-numeric: tabular-nums; }
+:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--ring); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 
-/* top bar */
-.topbar { position: sticky; top: 0; z-index: 10; background: var(--card); border-bottom: 1px solid var(--border); }
-.topbar .inner { max-width: 1120px; margin: 0 auto; padding: 12px 24px; display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
-.brand { display: flex; align-items: center; gap: 10px; }
-.brand .mark { width: 20px; height: 20px; border-radius: 6px; background: linear-gradient(135deg, #7461f9 0%, #007ed5 60%, #02edcf 100%); box-shadow: 0 1px 2px rgba(49, 28, 120, .25); }
-.brand .wordmark { font-size: 17px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); }
-.brand .target { color: var(--muted); padding-left: 12px; border-left: 1px solid var(--border); }
-.topbar .meta { margin-left: auto; display: flex; align-items: center; gap: 16px; color: var(--muted); flex-wrap: wrap; font-size: 13px; }
-.topbar .meta b { color: var(--text-2); font-weight: 500; }
-.switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-2); }
-.switch input { appearance: none; width: 30px; height: 18px; border-radius: 999px; background: var(--border-strong); position: relative; cursor: pointer; transition: background .15s; }
-.switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.2); transition: transform .15s; }
-.switch input:checked { background: var(--accent); }
-.switch input:checked::after { transform: translateX(12px); }
+/* ---- layout ------------------------------------------------------------- */
+.wrap { max-width: 1160px; margin: 0 auto; padding: 0 24px; }
+.topbar { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--surface) 88%, transparent); backdrop-filter: saturate(1.4) blur(10px); border-bottom: 1px solid var(--border); }
+.topbar .wrap { display: flex; align-items: center; gap: 16px; min-height: 56px; flex-wrap: wrap; padding-top: 8px; padding-bottom: 8px; }
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand .mark { width: 22px; height: 22px; border-radius: 7px; background: linear-gradient(135deg, #7461f9 0%, #007ed5 60%, #02edcf 100%); }
+.brand .word { font-size: 16px; font-weight: 700; letter-spacing: -.02em; }
+.brand .sep { color: var(--faint); }
+.brand .target { color: var(--text-2); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.toolbar { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.meta { display: flex; align-items: center; gap: 14px; color: var(--muted); font-size: 13px; margin-right: 4px; }
+.meta b { color: var(--text-2); font-weight: 500; }
+.live { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); display: inline-block; margin-right: 6px; box-shadow: 0 0 0 3px var(--ok-bg); }
+main.wrap { padding-top: 24px; padding-bottom: 56px; }
+.section { margin-top: 32px; }
+.section-head { display: flex; align-items: baseline; justify-content: space-between; gap: 4px 12px; margin-bottom: 12px; flex-wrap: wrap; }
+.section-head h2 { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.section-head .hint { font-size: 12.5px; }
 
-main { max-width: 1120px; margin: 0 auto; padding: 24px 24px 64px; }
-
-/* notices */
-.notice { padding: 10px 14px; border-radius: var(--radius); border: 1px solid #fcd34d; background: var(--warn-bg); color: var(--warn); margin-bottom: 16px; }
-.notice.bad { border-color: #fecaca; background: var(--bad-bg); color: var(--bad); }
-.notice.info { border-color: #bfdbfe; background: var(--info-bg); color: var(--info); }
-
-/* cards */
-.card { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow); }
-.stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 20px; }
-.stat { padding: 14px 16px; }
-.stat .label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
-.stat .value { font-size: 24px; font-weight: 600; letter-spacing: -0.02em; margin-top: 2px; color: var(--text); }
+/* ---- surfaces ------------------------------------------------------------ */
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow); }
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.stat { padding: 16px 18px; }
+.stat .label { font-size: 12px; font-weight: 500; color: var(--muted); }
+.stat .value { font-size: 26px; font-weight: 600; letter-spacing: -.02em; margin-top: 2px; font-variant-numeric: tabular-nums; }
 .stat .value.accent { color: var(--accent); }
+.notice { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; border-radius: var(--radius); margin-bottom: 12px; font-size: 13px; background: var(--warn-bg); color: var(--warn); }
+.notice.bad { background: var(--bad-bg); color: var(--bad); }
+.notice.info { background: var(--info-bg); color: var(--info); }
 
-.pool { margin-bottom: 20px; overflow: hidden; }
-.pool .head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 18px; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
-.pool .title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.pool .title h2 { font-size: 16px; }
-.pool .title .image { color: var(--muted); font-size: 12.5px; }
-.pool .actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.pool .hint-inline { color: var(--muted); font-size: 13px; margin-right: 4px; }
-.pool .body { overflow-x: auto; }
-.empty { color: var(--muted); padding: 14px 18px; }
-
-/* pills */
-.pill { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px; white-space: nowrap; }
+/* ---- pills, badges ------------------------------------------------------- */
+.pill { display: inline-flex; align-items: center; gap: 6px; height: 22px; padding: 0 9px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; background: var(--neutral-bg); color: var(--neutral); }
+.pill.dot::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 .pill.ok { background: var(--ok-bg); color: var(--ok); }
 .pill.info { background: var(--info-bg); color: var(--info); }
 .pill.warn { background: var(--warn-bg); color: var(--warn); }
 .pill.bad { background: var(--bad-bg); color: var(--bad); }
-.pill.gray { background: var(--gray-bg); color: var(--gray); }
 .pill.accent { background: var(--accent-soft); color: var(--accent); }
-.pill.tag { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; font-weight: 600; }
+.pill.outline { background: transparent; box-shadow: inset 0 0 0 1px var(--border-strong); color: var(--text-2); }
 
-/* buttons */
-.btn { font: inherit; font-size: 13px; font-weight: 500; color: var(--text-2); background: var(--card); border: 1px solid var(--border-strong); border-radius: 8px; padding: 6px 12px; cursor: pointer; line-height: 1.3; transition: background .12s, border-color .12s, color .12s; }
-.btn:hover { background: var(--gray-bg); color: var(--text); }
+/* ---- buttons -------------------------------------------------------------- */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; padding: 0 12px; font: inherit; font-size: 13px; font-weight: 500; color: var(--text-2); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); cursor: pointer; white-space: nowrap; transition: background .12s, border-color .12s, color .12s; }
+.btn:hover { background: var(--surface-3); color: var(--text); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
-.btn.quiet { border-color: transparent; background: transparent; }
-.btn.quiet:hover { background: var(--gray-bg); }
-.btn.link { border-color: transparent; background: transparent; color: var(--accent); padding: 4px 8px; }
-.btn.link:hover { background: var(--accent-soft); }
+.btn.ghost { background: transparent; border-color: transparent; }
+.btn.ghost:hover { background: var(--surface-3); }
 .btn.danger { color: var(--bad); }
-.btn.danger:hover { background: var(--bad-bg); }
-.btn.small { padding: 3px 9px; font-size: 12.5px; }
-.btn:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent-line); outline-offset: 1px; }
-.stepper { display: inline-flex; align-items: center; border: 1px solid var(--border-strong); border-radius: 8px; overflow: hidden; background: var(--card); }
-.stepper button { border: 0; background: transparent; padding: 5px 10px; cursor: pointer; color: var(--accent); font-size: 15px; line-height: 1; }
-.stepper button:hover { background: var(--accent-soft); }
-.stepper span { min-width: 2.4em; text-align: center; font-weight: 600; border-left: 1px solid var(--border); border-right: 1px solid var(--border); padding: 4px 6px; }
+.btn.danger:hover { background: var(--bad-bg); border-color: transparent; }
+.btn.sm { height: 28px; padding: 0 10px; font-size: 12.5px; }
+.btn.icon { width: 32px; padding: 0; }
+.btn.icon.sm { width: 28px; }
+.btn svg { width: 15px; height: 15px; }
+.stepper { display: inline-flex; align-items: center; height: 32px; border: 1px solid var(--border-strong); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
+.stepper button { width: 30px; height: 100%; border: 0; background: transparent; color: var(--text-2); cursor: pointer; display: grid; place-items: center; }
+.stepper button:hover { background: var(--surface-3); color: var(--text); }
+.stepper button svg { width: 14px; height: 14px; }
+.stepper .count { min-width: 36px; text-align: center; font-weight: 600; font-variant-numeric: tabular-nums; border-left: 1px solid var(--border); border-right: 1px solid var(--border); line-height: 30px; }
 
-/* tables */
+/* ---- switch ---------------------------------------------------------------- */
+.switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-2); font-size: 13px; user-select: none; }
+.switch input { appearance: none; flex: none; width: 32px; height: 18px; border-radius: 999px; background: var(--border-strong); position: relative; cursor: pointer; transition: background .15s; }
+.switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgb(0 0 0 / .25); transition: transform .15s; }
+.switch input:checked { background: var(--accent); }
+.switch input:checked::after { transform: translateX(14px); }
+
+/* ---- pools -------------------------------------------------------------------- */
+.pool + .pool { margin-top: 16px; }
+.pool-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 16px 18px 12px; flex-wrap: wrap; }
+.pool-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.pool-title h3 { font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
+.pool-actions { display: flex; align-items: center; gap: 8px; }
+.pool-actions .summary { color: var(--muted); font-size: 13px; margin-right: 4px; }
+.pool-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 0 18px 14px; }
+.pool-meta .image { color: var(--muted); font-family: var(--mono); font-size: 12.5px; margin-right: 4px; overflow-wrap: anywhere; }
+.pool-body { border-top: 1px solid var(--border); overflow-x: auto; }
+.empty { color: var(--muted); padding: 18px; text-align: center; font-size: 13px; }
+
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 10px 18px; border-bottom: 1px solid var(--border); vertical-align: middle; white-space: nowrap; }
-th { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); background: #fafafa; }
-tbody tr:hover { background: var(--accent-soft); }
-tr:last-child td { border-bottom: 0; }
-td.actions { text-align: right; }
-td .tags { display: inline-flex; gap: 6px; margin-left: 8px; }
+th { font-size: 12px; font-weight: 500; color: var(--muted); background: var(--surface-2); }
+tbody tr { transition: background .1s; }
+tbody tr:hover { background: var(--surface-2); }
+tbody tr:last-child td { border-bottom: 0; }
+td.runner { font-family: var(--mono); font-size: 13px; }
+td .flags { display: inline-flex; gap: 6px; margin-left: 8px; vertical-align: middle; }
+td.actions { text-align: right; width: 1%; }
+td.actions .btn + .btn { margin-left: 4px; }
 
-/* pool settings */
-details.settings { border-top: 1px solid var(--border); background: #fafafa; }
-details.settings summary { padding: 10px 18px; color: var(--text-2); cursor: pointer; list-style: none; font-weight: 500; font-size: 13px; }
-details.settings summary::before { content: "▸"; display: inline-block; width: 14px; color: var(--faint); }
-details[open].settings summary::before { content: "▾"; }
-form.pool-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 20px; padding: 4px 18px 18px; background: var(--card); border-top: 1px solid var(--border); }
-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 500; color: var(--text-2); }
-form label.check { flex-direction: row; align-items: center; gap: 8px; font-weight: 400; }
-form input[type=text], form input[type=number], form select, form textarea { font: inherit; padding: 6px 9px; border: 1px solid var(--border-strong); border-radius: 8px; color: var(--text); background: var(--card); }
-form input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; }
-form textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; min-height: 60px; }
-form .full { grid-column: 1 / -1; }
-form .row { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.hint { color: var(--muted); font-size: 12px; font-weight: 400; }
+/* ---- settings form -------------------------------------------------------------- */
+details.settings { border-top: 1px solid var(--border); }
+details.settings > summary { display: flex; align-items: center; gap: 8px; padding: 11px 18px; cursor: pointer; list-style: none; font-size: 13px; font-weight: 500; color: var(--text-2); border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+details.settings > summary::-webkit-details-marker { display: none; }
+details.settings > summary:hover { color: var(--text); background: var(--surface-2); }
+details.settings > summary svg { width: 14px; height: 14px; color: var(--faint); transition: transform .15s; }
+details.settings[open] > summary { border-radius: 0; }
+details.settings[open] > summary svg { transform: rotate(90deg); }
+.form { padding: 4px 18px 18px; }
+.group { padding: 16px 0; border-top: 1px solid var(--border); }
+.group:first-child { border-top: 0; padding-top: 10px; }
+.group-title { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin-bottom: 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 16px 18px; align-items: start; }
+.field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.field > span { font-size: 13px; font-weight: 500; color: var(--text-2); }
+.field small { color: var(--muted); font-size: 12px; line-height: 1.4; }
+.field.wide { grid-column: 1 / -1; }
+.field .switch { height: 34px; }
+input[type=text], input[type=number], select, textarea { font: inherit; font-size: 13.5px; height: 34px; padding: 0 10px; width: 100%; color: var(--text); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius); transition: border-color .12s, box-shadow .12s; }
+textarea { height: auto; min-height: 72px; padding: 8px 10px; font-family: var(--mono); font-size: 12.5px; resize: vertical; }
+input::placeholder, textarea::placeholder { color: var(--faint); }
+input:hover, select:hover, textarea:hover { border-color: var(--faint); }
+input:focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
+.form-actions { display: flex; align-items: center; gap: 10px; padding-top: 14px; border-top: 1px solid var(--border); flex-wrap: wrap; }
+.form-actions .hint { color: var(--muted); font-size: 12.5px; }
+.form-actions .spacer { flex: 1; }
 
-/* add pool */
-.add { border-style: dashed; box-shadow: none; padding: 14px 18px; margin-bottom: 24px; }
-form.add-form { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
-form.add-form label { min-width: 160px; }
+/* ---- add pool ------------------------------------------------------------------ */
+.add { margin-top: 16px; padding: 14px 18px; border-style: dashed; box-shadow: none; background: transparent; }
+.add form { display: flex; gap: 12px; align-items: flex-end; flex-wrap: wrap; }
+.add .field { width: 200px; }
+.add .field.narrow { width: 110px; }
 
-/* events */
-.section-title { display: flex; align-items: baseline; justify-content: space-between; margin: 28px 0 10px; }
-.section-title h2 { font-size: 15px; }
-.events-list { max-height: 340px; overflow-y: auto; font-size: 13px; }
-.events-list div { display: flex; gap: 12px; padding: 7px 16px; border-bottom: 1px solid var(--border); align-items: flex-start; }
-.events-list div:last-child { border-bottom: 0; }
-.events-list time { color: var(--faint); white-space: nowrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; padding-top: 1px; }
-.events-list .WARN { color: var(--warn); } .events-list .ERROR { color: var(--bad); }
-.events-list .lvl { flex: none; width: 52px; text-align: center; }
+/* ---- events ----------------------------------------------------------------------- */
+.events { max-height: 380px; overflow-y: auto; }
+.event { display: grid; grid-template-columns: 88px 60px 1fr; gap: 12px; align-items: baseline; padding: 8px 18px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.event:last-child { border-bottom: 0; }
+.event time { color: var(--muted); font-family: var(--mono); font-size: 12px; white-space: nowrap; }
+.event .msg { color: var(--text-2); overflow-wrap: anywhere; }
+.event.WARN .msg { color: var(--warn); }
+.event.ERROR .msg { color: var(--bad); }
 
-footer { margin-top: 36px; color: var(--faint); font-size: 12.5px; display: flex; gap: 12px; }
-#toast { position: fixed; bottom: 20px; right: 20px; background: var(--text); color: #fff; padding: 10px 14px; border-radius: 8px; display: none; max-width: 420px; font-size: 13px; box-shadow: var(--shadow); }
-#toast.bad { background: var(--bad); }
+footer { margin-top: 32px; color: var(--muted); font-size: 12.5px; display: flex; gap: 8px; }
+footer a { color: var(--muted); }
+#toast { position: fixed; bottom: 20px; right: 20px; z-index: 20; display: none; max-width: 420px; padding: 10px 14px; border-radius: var(--radius); font-size: 13px; background: var(--text); color: var(--bg); box-shadow: var(--shadow-lg); }
+#toast.bad { background: var(--bad); color: #fff; }
 .noscript { padding: 24px; }
-@media (max-width: 720px) {
-    .stats { grid-template-columns: repeat(2, 1fr); }
-    main { padding: 16px 14px 48px; }
-    .topbar .inner { padding: 10px 14px; gap: 12px; }
-    .topbar .meta { margin-left: 0; }
-    th:nth-child(4), td:nth-child(4) { display: none; }
+
+@media (max-width: 760px) {
+    .wrap { padding: 0 14px; }
+    .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .meta { display: none; }
+    .toolbar { margin-left: 0; width: 100%; }
+    th.age, td.age, th.version, td.version, .pool-actions .summary { display: none; }
+    th, td { padding: 10px 12px; }
+    .pool-head, .pool-meta { padding-left: 14px; padding-right: 14px; }
+    .add .field, .add .field.narrow { width: 100%; }
+    .event { grid-template-columns: 84px 1fr; padding: 8px 14px; }
+    .event .lvl { display: none; }
 }
 </style>
 </head>
 <body>
 <header class="topbar">
-    <div class="inner">
-        <div class="brand"><span class="mark"></span><span class="wordmark">corral</span><span class="target">runners for <a href="{{.GitHubURL}}">{{.Target}}</a></span></div>
-        <div class="meta" id="meta"></div>
+    <div class="wrap">
+        <div class="brand"><span class="mark" aria-hidden="true"></span><span class="word">corral</span><span class="sep">/</span><a class="target" href="{{.GitHubURL}}" title="Runners register here">{{.Target}}</a></div>
+        <div class="toolbar" id="toolbar"></div>
     </div>
 </header>
-<main>
+<main class="wrap">
     <div id="notices"></div>
-    <section class="stats" id="stats"></section>
-    <div id="pools"></div>
-    <section class="card add">
-        <form class="add-form" id="add-pool">
-            <label>New pool <input type="text" name="name" placeholder="name (a-z, 0-9, -)" required pattern="[a-z0-9][a-z0-9-]{0,23}"></label>
-            <label>Runtime <select name="runtime" id="add-runtime"></select></label>
-            <label>Runners <input type="number" name="count" min="0" max="200" value="1"></label>
-            <button type="submit" class="btn primary">Add pool</button>
-        </form>
+    <section class="stats" id="stats" aria-label="Runner totals"></section>
+    <section class="section">
+        <div class="section-head"><h2>Pools</h2><span class="hint muted">each pool is one runtime with its own runner count and options</span></div>
+        <div id="pools"></div>
+        <div class="card add">
+            <form id="add-pool">
+                <label class="field"><span>New pool</span><input type="text" name="name" placeholder="name: a-z, 0-9, -" required pattern="[a-z0-9][a-z0-9-]{0,23}"></label>
+                <label class="field"><span>Runtime</span><select name="runtime" id="add-runtime"></select></label>
+                <label class="field narrow"><span>Runners</span><input type="number" name="count" min="0" max="200" value="1"></label>
+                <button type="submit" class="btn primary" id="add-submit"></button>
+            </form>
+        </div>
     </section>
-    <section id="orphans" hidden></section>
-    <div class="section-title"><h2>Events</h2><span class="hint">newest first · also on the controller's stdout</span></div>
-    <section class="card events-list" id="events"></section>
+    <section class="section" id="orphans" hidden></section>
+    <section class="section">
+        <div class="section-head"><h2>Events</h2><span class="hint muted">newest first · also on the controller's stdout</span></div>
+        <div class="card events" id="events"></div>
+    </section>
     <footer><span>corral {{.Version}}</span><span>·</span><a href="https://github.com/oeasenet/corral">source</a></footer>
 </main>
-<div id="toast" role="status"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 <noscript><p class="noscript">This dashboard needs JavaScript.</p></noscript>
 <script nonce="{{.Nonce}}">
 const INITIAL = {{.StateJSON}};
 const $ = (s, el) => (el || document).querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 let current = INITIAL;
+
+// 24px stroke icons (Lucide-style), drawn inline so the CSP needs no img-src.
+const ICONS = {
+    plus: '<path d="M12 5v14M5 12h14"/>',
+    minus: '<path d="M5 12h14"/>',
+    refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 4v5h-5"/>',
+    download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>',
+    chevron: '<path d="m9 6 6 6-6 6"/>',
+    sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>',
+    moon: '<path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/>',
+    monitor: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+};
+const icon = (name) => '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + ICONS[name] + '</svg>';
+
+// ---- theme: system, light or dark; remembered in a cookie the server reads.
+const THEMES = {system: ['monitor', 'Theme: system'], light: ['sun', 'Theme: light'], dark: ['moon', 'Theme: dark']};
+function theme() { return document.documentElement.dataset.theme || 'system'; }
+function setTheme(t) {
+    if (t === 'system') { delete document.documentElement.dataset.theme; document.cookie = 'corral_theme=; Path=/; Max-Age=0; SameSite=Strict'; }
+    else { document.documentElement.dataset.theme = t; document.cookie = 'corral_theme=' + t + '; Path=/; Max-Age=31536000; SameSite=Strict'; }
+}
+const nextTheme = {system: 'light', light: 'dark', dark: 'system'};
 
 function toast(msg, bad) {
     const el = $('#toast'); el.textContent = msg; el.className = bad ? 'bad' : ''; el.style.display = 'block';
@@ -196,67 +282,94 @@ function age(iso) {
     if (s < 60) return Math.floor(s) + 's'; if (s < 3600) return Math.floor(s / 60) + 'm';
     if (s < 172800) return Math.floor(s / 3600) + 'h ' + Math.floor(s % 3600 / 60) + 'm'; return Math.floor(s / 86400) + 'd';
 }
-const pill = (cls, text) => '<span class="pill ' + cls + '">' + esc(text) + '</span>';
-const tag = (cls, text) => '<span class="pill tag ' + cls + '">' + esc(text) + '</span>';
+const pill = (cls, text, title) => '<span class="pill ' + cls + '"' + (title ? ' title="' + esc(title) + '"' : '') + '>' + esc(text) + '</span>';
 
+// ---- runners --------------------------------------------------------------------
+function containerPill(r) {
+    if (r.state !== 'running') return pill('warn dot', r.state);
+    if (r.health === 'unhealthy') return pill('bad dot', 'unhealthy');
+    if (r.health === 'starting') return pill('warn dot', 'starting');
+    return pill('ok dot', 'running');
+}
+function githubPill(r) {
+    if (r.github_status === 'online') return r.busy ? pill('info dot', 'busy') : pill('ok dot', 'idle');
+    if (r.github_status === 'offline') return pill('bad dot', 'offline');
+    return pill('dot', r.github_status);
+}
 function runnerRow(r) {
-    const state = r.state === 'running'
-        ? pill(r.health === 'unhealthy' ? 'bad' : r.health === 'starting' ? 'warn' : 'ok', r.health ? 'running · ' + r.health : 'running')
-        : pill('warn', r.state);
-    const gh = r.github_status === 'online' ? (r.busy ? pill('info', 'busy') : pill('ok', 'idle'))
-        : r.github_status === 'offline' ? pill('bad', 'offline') : pill('gray', r.github_status);
-    let ver = '<span class="mono">' + esc(r.runner_version || (r.generation || '').slice(0, 8)) + '</span>';
-    const tags = [];
-    if (r.stale) tags.push(tag('warn', 'outdated'));
-    if (r.draining) tags.push(tag('warn', 'draining · ' + r.drain_reason));
-    if (r.ephemeral) tags.push(tag('gray', 'ephemeral'));
-    if (tags.length) ver += '<span class="tags">' + tags.join('') + '</span>';
+    const flags = [];
+    if (r.stale) flags.push(pill('warn', 'outdated', 'built from an older image or settings; replaced when idle'));
+    if (r.draining) flags.push(pill('warn', 'draining · ' + r.drain_reason));
+    if (r.ephemeral) flags.push(pill('outline', 'ephemeral'));
+    const version = '<span class="mono">' + esc(r.runner_version || (r.generation || '').slice(0, 8)) + '</span>' + (flags.length ? '<span class="flags">' + flags.join('') + '</span>' : '');
     const actions = r.draining ? '' :
-        '<button class="btn link small" data-runner="' + esc(r.name) + '" data-action="recreate">Recreate</button>' +
-        '<button class="btn quiet danger small" data-runner="' + esc(r.name) + '" data-action="destroy">Destroy</button>';
-    return '<tr><td class="mono">' + esc(r.name) + '</td><td>' + state + '</td><td>' + gh + '</td><td>' + age(r.created) + '</td><td>' + ver + '</td><td class="actions">' + actions + '</td></tr>';
+        '<button class="btn ghost sm" data-runner="' + esc(r.name) + '" data-action="recreate" title="Drain it and start a fresh one">Recreate</button>' +
+        '<button class="btn ghost sm danger" data-runner="' + esc(r.name) + '" data-action="destroy" title="Drain it and lower the pool by one">Destroy</button>';
+    return '<tr><td class="runner">' + esc(r.name) + '</td><td>' + containerPill(r) + '</td><td>' + githubPill(r) + '</td><td class="age num">' + age(r.created) + '</td><td class="version">' + version + '</td><td class="actions">' + actions + '</td></tr>';
 }
-const TABLE_HEAD = '<thead><tr><th>Runner</th><th>Container</th><th>GitHub</th><th>Age</th><th>Runner version</th><th></th></tr></thead>';
+const TABLE_HEAD = '<thead><tr><th>Runner</th><th>Container</th><th>GitHub</th><th class="age">Age</th><th class="version">Runner version</th><th></th></tr></thead>';
+const runnerTable = (rs) => '<table>' + TABLE_HEAD + '<tbody>' + rs.map(runnerRow).join('') + '</tbody></table>';
 
-function runtimeOptions(selected) {
-    return (current.runtimes || []).map(rt => '<option value="' + esc(rt.name) + '"' + (rt.name === selected ? ' selected' : '') + '>' + esc(rt.label) + '</option>').join('');
-}
-const DOCKER_MODES = [['host', "Host's daemon (socket)"], ['pool', "Pool's own daemon (dind)"], ['none', 'No Docker']];
-function dockerOptions(selected) {
-    return DOCKER_MODES.map(([v, label]) => '<option value="' + v + '"' + (v === selected ? ' selected' : '') + '>' + esc(label) + '</option>').join('');
-}
-function daemonPill(p) {
-    if (p.docker !== 'pool') return '';
-    const state = p.docker_daemon || 'missing';
-    const cls = state === 'running' ? (p.docker_daemon_outdated ? 'warn' : 'info') : state === 'missing' || state === 'created' ? 'gray' : 'bad';
-    return pill(cls, 'own docker · ' + state + (p.docker_daemon_outdated ? ' · outdated' : ''));
-}
+// ---- pools -----------------------------------------------------------------------
+const option = (value, label, selected) => '<option value="' + esc(value) + '"' + (value === selected ? ' selected' : '') + '>' + esc(label) + '</option>';
+function runtimeOptions(selected) { return (current.runtimes || []).map(rt => option(rt.name, rt.label, selected)).join(''); }
 function runtimeLabel(name) { return (current.runtimes || []).find(r => r.name === name)?.label || name; }
+const DOCKER_MODES = [['host', "Host's daemon (socket)"], ['pool', "Pool's own daemon"], ['none', 'No Docker']];
+function dockerPill(p) {
+    if (p.docker === 'host') return pill('outline', 'docker · host socket', "the host's daemon, root-equivalent on the host");
+    if (p.docker === 'none') return pill('outline', 'no docker');
+    const state = p.docker_daemon || 'missing';
+    const cls = state !== 'running' ? (state === 'missing' || state === 'created' ? '' : 'bad') : p.docker_daemon_outdated ? 'warn' : 'info';
+    return pill(cls + ' dot', 'own docker · ' + state + (p.docker_daemon_outdated ? ' · outdated' : ''), "the pool's own Docker daemon");
+}
+function versionPill(p) {
+    if (!p.runner_version) return '';
+    const latest = current.latest_runner_version;
+    return latest && latest !== p.runner_version
+        ? pill('warn', 'runner ' + p.runner_version + ' → ' + latest, 'a newer actions/runner is released; images follow within hours')
+        : pill('', 'runner ' + p.runner_version, latest ? 'the latest actions/runner release' : '');
+}
+const field = (label, control, hint, cls) => '<label class="field' + (cls ? ' ' + cls : '') + '"><span>' + label + '</span>' + control + (hint ? '<small>' + hint + '</small>' : '') + '</label>';
+const text = (name, value, placeholder) => '<input type="text" name="' + name + '" value="' + esc(value) + '"' + (placeholder ? ' placeholder="' + esc(placeholder) + '"' : '') + '>';
+const group = (title, fields) => '<div class="group"><div class="group-title">' + title + '</div><div class="grid">' + fields + '</div></div>';
 function poolForm(p) {
-    return '<form class="pool-form" data-pool="' + esc(p.name) + '">' +
-        '<label>Runtime <select name="runtime">' + runtimeOptions(p.runtime) + '</select></label>' +
-        '<label>Image override <span class="hint">empty = image of the runtime; pin e.g. …:ubuntu-2.339.0</span><input type="text" name="image" value="' + esc(p.image) + '"></label>' +
-        '<label>Labels <span class="hint">comma-separated; OS labels are added automatically</span><input type="text" name="labels" value="' + esc(p.labels) + '"></label>' +
-        '<label>Runner group <span class="hint">organization runners only</span><input type="text" name="group" value="' + esc(p.group) + '"></label>' +
-        '<label>Graceful stop (seconds) <input type="number" name="graceful_stop_seconds" min="0" value="' + esc(p.graceful_stop_seconds) + '"></label>' +
-        '<label>Host work directory base <span class="hint">optional; enables volume mounts inside jobs</span><input type="text" name="work_base" value="' + esc(p.work_base) + '"></label>' +
-        '<label>Shared cache <span class="hint">Docker volume or host path at /cache in every runner (Go, npm, pip); empty = off</span><input type="text" name="cache_volume" placeholder="e.g. corral-cache" value="' + esc(p.cache_volume) + '"></label>' +
-        '<label>Docker <span class="hint">the host&#39;s daemon is root-equivalent on the host</span><select name="docker">' + dockerOptions(p.docker) + '</select></label>' +
-        '<label class="full">Extra environment <span class="hint">KEY=value per line</span><textarea name="extra_env">' + esc(p.extra_env) + '</textarea></label>' +
-        '<label class="check"><input type="checkbox" name="ephemeral"' + (p.ephemeral ? ' checked' : '') + '> Ephemeral (one job per container)</label>' +
-        '<div class="row"><button type="submit" class="btn primary">Save</button><button type="button" class="btn danger" data-delete="' + esc(p.name) + '">Delete pool</button><span class="hint">Changes that reshape runners roll them one at a time.</span></div></form>';
+    return '<form class="form pool-form" data-pool="' + esc(p.name) + '">' +
+        group('Image',
+            field('Runtime', '<select name="runtime">' + runtimeOptions(p.runtime) + '</select>', 'A flavor from the catalog, or your own image') +
+            field('Image override', text('image', p.image, 'image of the runtime'), 'Pin a release, e.g. …:ubuntu-2.339.0')) +
+        group('Registration',
+            field('Labels', text('labels', p.labels, 'e.g. gpu, large'), 'Comma-separated; OS labels are added automatically') +
+            field('Runner group', text('group', p.group, 'Default'), 'Organization runners only') +
+            field('Graceful stop', '<input type="number" name="graceful_stop_seconds" min="0" value="' + esc(p.graceful_stop_seconds) + '">', 'Seconds a stopping runner waits for its job') +
+            '<div class="field"><span>Ephemeral</span><label class="switch"><input type="checkbox" name="ephemeral"' + (p.ephemeral ? ' checked' : '') + '> One job per container</label><small>A fresh container for every job</small></div>') +
+        group('Docker &amp; storage',
+            field('Docker', '<select name="docker">' + DOCKER_MODES.map(([v, l]) => option(v, l, p.docker)).join('') + '</select>', "The host's daemon is root-equivalent on the host") +
+            field('Shared cache', text('cache_volume', p.cache_volume, 'e.g. corral-cache'), 'Volume or host path at /cache in every runner (Go, npm, pip)') +
+            field('Host work directory base', text('work_base', p.work_base, 'e.g. /srv/corral'), 'Lets jobs mount their checkout with the host socket')) +
+        group('Environment',
+            field('Extra environment', '<textarea name="extra_env" placeholder="KEY=value, one per line">' + esc(p.extra_env) + '</textarea>', 'e.g. ADDITIONAL_PACKAGES=kubectl', 'wide')) +
+        '<div class="form-actions"><button type="submit" class="btn primary">Save changes</button><span class="hint">Runners roll one at a time, idle ones first.</span><span class="spacer"></span>' +
+            '<button type="button" class="btn ghost danger" data-delete="' + esc(p.name) + '">Delete pool</button></div>' +
+        '</form>';
 }
 function poolHead(p) {
-    const latest = current.latest_runner_version;
-    let ver = '';
-    if (p.runner_version) ver = latest && latest !== p.runner_version ? pill('warn', 'runner ' + p.runner_version + ' · ' + latest + ' pending') : pill('gray', 'runner ' + p.runner_version + (latest ? ' · latest' : ''));
-    return '<div class="title"><h2>' + esc(p.name) + '</h2>' + tag('accent', runtimeLabel(p.runtime)) + '<span class="image mono">' + esc(p.effective_image) + '</span>' + ver + daemonPill(p) + '</div>' +
-        '<div class="actions"><span class="hint-inline">' + p.running + ' running' + (p.busy ? ', ' + p.busy + ' busy' : '') + '</span>' +
-        '<span class="stepper"><button data-scale="-1" data-pool="' + esc(p.name) + '" title="One runner fewer">−</button><span title="Desired runners">' + p.count + '</span><button data-scale="1" data-pool="' + esc(p.name) + '" title="One runner more">+</button></span>' +
-        '<button class="btn small" data-pull="' + esc(p.name) + '">Pull &amp; roll</button></div>';
+    return '<div class="pool-head">' +
+        '<div class="pool-title"><h3>' + esc(p.name) + '</h3>' + pill('accent', runtimeLabel(p.runtime)) + '</div>' +
+        '<div class="pool-actions"><span class="summary num">' + p.running + ' running' + (p.busy ? ' · ' + p.busy + ' busy' : '') + '</span>' +
+            '<span class="stepper" role="group" aria-label="Desired runners"><button data-scale="-1" data-pool="' + esc(p.name) + '" title="One runner fewer" aria-label="One runner fewer">' + icon('minus') + '</button>' +
+            '<span class="count" title="Desired runners">' + p.count + '</span>' +
+            '<button data-scale="1" data-pool="' + esc(p.name) + '" title="One runner more" aria-label="One runner more">' + icon('plus') + '</button></span>' +
+            '<button class="btn" data-pull="' + esc(p.name) + '" title="Pull the image now and roll outdated runners">' + icon('download') + 'Pull &amp; roll</button></div>' +
+        '</div>' +
+        '<div class="pool-meta"><span class="image" title="Image">' + esc(p.effective_image) + '</span>' + versionPill(p) + dockerPill(p) +
+            (p.cache_volume ? pill('outline', 'cache · ' + p.cache_volume) : '') + (p.ephemeral ? pill('outline', 'ephemeral') : '') + '</div>';
 }
+// Settings that the form shows; a closed form is redrawn when they change elsewhere.
+const formKey = (p) => JSON.stringify([p.runtime, p.image, p.labels, p.group, p.graceful_stop_seconds, p.ephemeral, p.docker, p.cache_volume, p.work_base, p.extra_env, (current.runtimes || []).length]);
 function renderPools(st) {
     const root = $('#pools');
+    if (!st.pools.length) { root.innerHTML = '<div class="card empty">No pools yet. Add one below.</div>'; return; }
+    root.querySelector('.card.empty')?.remove();
     const seen = new Set();
     for (const p of st.pools) {
         seen.add(p.name);
@@ -264,14 +377,16 @@ function renderPools(st) {
         if (!sec) {
             sec = document.createElement('section');
             sec.className = 'card pool'; sec.dataset.pool = p.name;
-            sec.innerHTML = '<div class="head"></div><div class="body"></div><details class="settings"><summary>Pool settings</summary>' + poolForm(p) + '</details>';
+            sec.innerHTML = '<div class="head"></div><div class="pool-body"></div><details class="settings"><summary>' + icon('chevron') + 'Pool settings</summary><div class="form-slot"></div></details>';
             root.appendChild(sec);
         }
         $('.head', sec).innerHTML = poolHead(p);
-        $('.body', sec).innerHTML = p.runners.length ? '<table>' + TABLE_HEAD + '<tbody>' + p.runners.map(runnerRow).join('') + '</tbody></table>' : '<div class="empty">' + (p.count ? 'Starting runners…' : 'No runners; raise the count to start some.') + '</div>';
+        $('.pool-body', sec).innerHTML = p.runners.length ? runnerTable(p.runners)
+            : '<div class="empty">' + (p.count ? 'Starting runners…' : 'No runners. Raise the count to start some.') + '</div>';
+        const key = formKey(p), slot = $('.form-slot', sec);
+        if (slot.dataset.key !== key && !$('details', sec).open) { slot.innerHTML = poolForm(p); slot.dataset.key = key; }
     }
     for (const sec of [...root.querySelectorAll('section.pool')]) if (!seen.has(sec.dataset.pool)) sec.remove();
-    if (!st.pools.length) root.innerHTML = '<div class="notice info">No pools yet — add one below.</div>';
 }
 function renderStats(st) {
     const runners = [...st.pools.flatMap(p => p.runners), ...(st.orphans || [])];
@@ -282,15 +397,22 @@ function renderStats(st) {
     const cell = (label, value, accent) => '<div class="card stat"><div class="label">' + label + '</div><div class="value' + (accent ? ' accent' : '') + '">' + value + '</div></div>';
     $('#stats').innerHTML = cell('Desired', desired) + cell('Running', running, true) + cell('Busy', busy) + cell('Draining', draining);
 }
+function renderToolbar(st) {
+    const [themeIcon, themeLabel] = THEMES[theme()];
+    $('#toolbar').innerHTML =
+        '<div class="meta"><span><i class="live" aria-hidden="true"></i>reconciled <b class="num">' + esc(age(st.last_pass)) + '</b> ago</span>' +
+            (st.latest_runner_version ? '<span>latest runner <b class="mono">' + esc(st.latest_runner_version) + '</b></span>' : '') + '</div>' +
+        '<label class="switch" title="Pull pool images every ' + esc(st.update_check_interval) + ' and roll outdated runners"><input type="checkbox" id="auto-update"' + (st.auto_update ? ' checked' : '') + '> Auto-update</label>' +
+        '<button class="btn sm" id="pull-all" title="Pull every pool image now">' + icon('download') + 'Pull all</button>' +
+        '<button class="btn sm" id="reconcile" title="Run a reconcile pass now">' + icon('refresh') + 'Reconcile</button>' +
+        '<button class="btn sm icon ghost" id="theme" title="' + themeLabel + '" aria-label="' + themeLabel + '">' + icon(themeIcon) + '</button>';
+}
 function render(st) {
     current = st;
-    $('#meta').innerHTML = '<span>last reconcile <b>' + esc(age(st.last_pass)) + '</b> ago</span>' +
-        (st.latest_runner_version ? '<span>latest runner <b class="mono">' + esc(st.latest_runner_version) + '</b></span>' : '') +
-        '<label class="switch"><input type="checkbox" id="auto-update"' + (st.auto_update ? ' checked' : '') + '> auto-update · ' + esc(st.update_check_interval) + '</label>' +
-        '<button class="btn small" id="pull-all">Pull all</button><button class="btn small" id="reconcile">Reconcile</button>';
+    renderToolbar(st);
     let notices = '';
     if (st.docker_error) notices += '<div class="notice bad">Docker: ' + esc(st.docker_error) + '</div>';
-    if (st.github_error) notices += '<div class="notice">GitHub API unavailable (runner status unknown, scaling continues): ' + esc(st.github_error) + '</div>';
+    if (st.github_error) notices += '<div class="notice">GitHub API unavailable; runner status is unknown and scaling continues: ' + esc(st.github_error) + '</div>';
     if (st.pulling) notices += '<div class="notice info">Pulling images…</div>';
     $('#notices').innerHTML = notices;
     renderStats(st);
@@ -300,9 +422,12 @@ function render(st) {
     const orphans = $('#orphans');
     if (st.orphans && st.orphans.length) {
         orphans.hidden = false;
-        orphans.innerHTML = '<div class="section-title"><h2>Retiring</h2><span class="hint">runners of removed pools; they stop as they go idle</span></div><section class="card pool"><div class="body"><table>' + TABLE_HEAD + '<tbody>' + st.orphans.map(runnerRow).join('') + '</tbody></table></div></section>';
+        orphans.innerHTML = '<div class="section-head"><h2>Retiring</h2><span class="hint muted">runners of removed pools; they stop as they go idle</span></div><div class="card"><div class="pool-body">' + runnerTable(st.orphans) + '</div></div>';
     } else { orphans.hidden = true; orphans.innerHTML = ''; }
-    $('#events').innerHTML = (st.events || []).map(e => '<div><time>' + new Date(e.time).toLocaleTimeString() + '</time><span class="lvl ' + esc(e.level) + '">' + esc(e.level) + '</span><span class="' + esc(e.level) + '">' + esc(e.message) + '</span></div>').join('') || '<div class="hint">Nothing yet.</div>';
+    $('#events').innerHTML = (st.events || []).map(e =>
+        '<div class="event ' + esc(e.level) + '"><time>' + new Date(e.time).toLocaleTimeString() + '</time>' +
+        '<span class="lvl">' + pill(e.level === 'ERROR' ? 'bad' : e.level === 'WARN' ? 'warn' : '', e.level.toLowerCase()) + '</span><span class="msg">' + esc(e.message) + '</span></div>'
+    ).join('') || '<div class="empty">Nothing yet.</div>';
 }
 async function refresh() { try { render(await call('GET', '/api/state')); } catch (e) { console.error(e); } }
 
@@ -318,23 +443,27 @@ document.addEventListener('click', (ev) => {
         act('DELETE', '/api/pools/' + encodeURIComponent(b.dataset.delete), 'Pool removed');
     } else if (b.id === 'pull-all') act('POST', '/api/pull', 'Pulling all images');
     else if (b.id === 'reconcile') act('POST', '/api/reconcile', 'Reconciling');
+    else if (b.id === 'theme') { setTheme(nextTheme[theme()]); renderToolbar(current); $('#theme').focus(); }
 });
 document.addEventListener('change', (ev) => {
     if (ev.target.id === 'auto-update') act('PUT', '/api/settings', 'Automatic updates ' + (ev.target.checked ? 'on' : 'off'), {auto_update: ev.target.checked});
 });
 document.addEventListener('submit', (ev) => {
     const f = ev.target; ev.preventDefault();
+    const v = (name) => f.elements.namedItem(name);
     if (f.id === 'add-pool') {
-        act('PUT', '/api/pools/' + encodeURIComponent(f.name.value.trim()), 'Pool added', {runtime: f.runtime.value, count: parseInt(f.count.value, 10)});
+        act('PUT', '/api/pools/' + encodeURIComponent(v('name').value.trim()), 'Pool added', {runtime: v('runtime').value, count: parseInt(v('count').value, 10)});
         f.reset();
     } else if (f.classList.contains('pool-form')) {
         act('PUT', '/api/pools/' + encodeURIComponent(f.dataset.pool), 'Pool saved', {
-            runtime: f.runtime.value, image: f.image.value, labels: f.labels.value, group: f.group.value,
-            graceful_stop_seconds: parseInt(f.graceful_stop_seconds.value, 10) || 0, work_base: f.work_base.value,
-            cache_volume: f.cache_volume.value, extra_env: f.extra_env.value, docker: f.docker.value, ephemeral: f.ephemeral.checked,
+            runtime: v('runtime').value, image: v('image').value, labels: v('labels').value, group: v('group').value,
+            graceful_stop_seconds: parseInt(v('graceful_stop_seconds').value, 10) || 0, work_base: v('work_base').value,
+            cache_volume: v('cache_volume').value, extra_env: v('extra_env').value, docker: v('docker').value, ephemeral: v('ephemeral').checked,
         });
+        f.closest('section').querySelector('.form-slot').dataset.key = ''; // redraw from the saved settings once closed
     }
 });
+$('#add-submit').innerHTML = icon('plus') + 'Add pool';
 render(INITIAL);
 setInterval(refresh, 10000);
 </script>
