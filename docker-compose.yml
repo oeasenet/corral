@@ -24,6 +24,9 @@ services:
             - RUNNER_RUNTIME=${RUNNER_RUNTIME:-ubuntu}
             # Optional image override for the first pool (blank = ghcr.io/oeasenet/corral/runner:<runtime>).
             - RUNNER_IMAGE=${RUNNER_IMAGE:-}
+            # Optional shared cache for the first pool: a Docker volume (or host path) mounted at
+            # /cache in every runner, with Go, npm and pip pointed at it.
+            - RUNNER_CACHE_VOLUME=${RUNNER_CACHE_VOLUME:-}
             # Keep runners on the latest image: pull pool images every UPDATE_CHECK_INTERVAL
             # and replace idle runners built from an older one.
             - AUTO_UPDATE=${AUTO_UPDATE:-true}
@@ -38,12 +41,7 @@ services:
             # Dashboard. BIND_ADDR=0.0.0.0 makes it reachable from your network (behind a firewall),
             # 127.0.0.1 keeps it local-only.
             - "${BIND_ADDR:-0.0.0.0}:${PORT:-8080}:8080"
-        healthcheck:
-            test: [ "CMD", "wget", "-qO-", "http://127.0.0.1:8080/health" ]
-            interval: 30s
-            timeout: 5s
-            retries: 3
-            start_period: 10s
+        # The image has its own HEALTHCHECK (controller healthcheck).
         labels:
             # Safe to auto-update: runners keep working while the controller restarts.
             - com.centurylinklabs.watchtower.enable=true

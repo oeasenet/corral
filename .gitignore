@@ -115,13 +115,12 @@ Temporary Items
 
 ### Project
 # Secrets and local configuration — never commit these
-kms/config.json
 .env
 *.env.local
 
 # Local build artifacts
-kms/kms-server
-kms/kms
+/controller/controller
+/controller/coverage.out
 
 # IDE
 /.idea/
