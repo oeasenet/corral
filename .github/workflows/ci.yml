@@ -1,0 +1,81 @@
+name: Tests
+
+# Unit tests, linters and vulnerability checks. Called by the image workflow
+# (docker-build-push.yml) before anything is built, on pull requests as well
+# as on main; run it by hand from the Actions tab. Locally: make test lint.
+
+on:
+    workflow_call:
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+jobs:
+    go:
+        name: Go
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: controller
+        steps:
+            -   uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    persist-credentials: false
+
+            -   uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+                with:
+                    go-version-file: controller/go.mod
+                    check-latest: true # newest patch release of the go.mod version
+                    cache-dependency-path: controller/go.mod
+
+            -   name: go vet
+                run: go vet ./...
+
+            -   name: go test
+                run: go test -race -count=1 -coverprofile=coverage.out ./... && go tool cover -func=coverage.out | tail -n1
+
+            -   name: golangci-lint
+                uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+                with:
+                    version: v2.16.0
+                    working-directory: controller
+
+            -   name: govulncheck
+                run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+    shell:
+        name: Shell scripts
+        runs-on: ubuntu-latest
+        steps:
+            -   uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    persist-credentials: false
+
+            -   name: shellcheck
+                run: |
+                    docker run --rm -v "$PWD:/mnt:ro" -w /mnt koalaman/shellcheck:v0.12.0 \
+                        images/entrypoint.sh images/apt-install images/test/entrypoint_test.sh \
+                        scripts/flavors.sh scripts/test/flavors_test.sh
+
+            -   name: entrypoint tests
+                run: bash images/test/entrypoint_test.sh
+
+            -   name: flavor catalog tests
+                run: bash scripts/test/flavors_test.sh
+
+    lint:
+        name: Workflows and Dockerfiles
+        runs-on: ubuntu-latest
+        steps:
+            -   uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    persist-credentials: false
+
+            -   name: actionlint
+                run: docker run --rm -v "$PWD:/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
+
+            -   name: hadolint
+                run: |
+                    docker run --rm -i -v "$PWD/.hadolint.yaml:/.config/hadolint.yaml:ro" hadolint/hadolint:v2.16.1 < controller/Dockerfile
+                    docker run --rm -i -v "$PWD/.hadolint.yaml:/.config/hadolint.yaml:ro" hadolint/hadolint:v2.16.1 < images/Dockerfile

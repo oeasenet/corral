@@ -1,24 +1,34 @@
 name: Build and Push Images
 
-# Builds the controller (ghcr.io/<owner>/corral) and every runner flavor found in
-# images/*/flavor.json (ghcr.io/<owner>/corral/runner:<flavor>) for linux/amd64 and
-# linux/arm64. Adding a flavor directory is enough; nothing here needs editing.
+# Tests, then builds the controller (ghcr.io/<owner>/corral) and every runner
+# flavor found in images/*/flavor.json (ghcr.io/<owner>/corral/runner:<flavor>)
+# for linux/amd64 and linux/arm64. Adding a flavor directory is enough; nothing
+# here needs editing.
+#
+# Each platform is built natively on its own runner (arm64 on GitHub's arm64
+# runners, no QEMU) and pushed by digest; the merge job then tags one
+# multi-platform image per target. Pull requests run the tests and build every
+# image without pushing anything.
+#
 # With the variables DOCKERHUB_NAMESPACE + DOCKERHUB_USERNAME and the secret
 # DOCKERHUB_TOKEN, the same images are also pushed to Docker Hub as
 # <namespace>/corral and <namespace>/corral-runner:<flavor>. (The username is a
 # variable, not a secret: GitHub masks secret values everywhere, including inside
-# image names, and drops job outputs that contain them.)
+# image names, and drops job outputs that contain them.) The variable
+# ARM64_RUNNER overrides the arm64 runner label (default ubuntu-24.04-arm).
+#   pull request      -> tests + build everything, push nothing
 #   push to main      -> controller + every runner flavor
 #   tag vX.Y.Z        -> same, with version tags
 #   every 6 hours     -> runner flavors, only when the latest actions/runner release has no image yet
-#   Mondays 04:17 UTC -> runner flavors, always (fresh base images, OS patches)
+#   Mondays 04:17 UTC -> everything, always (fresh base images, OS and Go patches)
 #   manual            -> everything, optionally with a specific actions/runner version
-# Tests run locally with `make test`.
 
 on:
     push:
         branches: [ main ]
         tags: [ 'v*.*.*' ]
+        paths-ignore: [ 'docs/**', '**.md' ]
+    pull_request:
         paths-ignore: [ 'docs/**', '**.md' ]
     workflow_dispatch:
         inputs:
@@ -32,24 +42,30 @@ on:
 
 permissions:
     contents: read
-    packages: write
 
 concurrency:
     group: ${{ github.workflow }}-${{ github.ref }}
-    cancel-in-progress: false
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
     plan:
         name: Plan
         runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            packages: read
         outputs:
             runner_version: ${{ steps.plan.outputs.runner_version }}
             build: ${{ steps.plan.outputs.build }}
-            matrix: ${{ steps.plan.outputs.matrix }}
+            targets: ${{ steps.plan.outputs.targets }}
+            platforms: ${{ steps.plan.outputs.platforms }}
         steps:
             -   uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    persist-credentials: false
 
-            -   uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+            -   uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+                if: github.event_name == 'schedule'
                 with:
                     registry: ghcr.io
                     username: ${{ github.actor }}
@@ -63,6 +79,7 @@ jobs:
                     EVENT: ${{ github.event_name }}
                     SCHEDULE: ${{ github.event.schedule }}
                     OWNER: ${{ github.repository_owner }}
+                    ARM64_RUNNER: ${{ vars.ARM64_RUNNER || 'ubuntu-24.04-arm' }}
                     # Only the token is read here: the plan job's outputs must not touch any
                     # secret whose value could appear in an image name.
                     HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_TOKEN != '' && vars.DOCKERHUB_NAMESPACE != '' }}
@@ -73,60 +90,94 @@ jobs:
                     else
                         version=$(gh api repos/actions/runner/releases/latest --jq '.tag_name' | sed 's/^v//')
                     fi
-                    echo "runner_version=${version}" >> "$GITHUB_OUTPUT"
+                    case "$version" in
+                        [0-9]*.[0-9]*.[0-9]*) ;;
+                        *) echo "::error::cannot use actions/runner version '${version}'"; exit 1 ;;
+                    esac
 
+                    # GHCR image names must be lowercase; owners need not be.
+                    owner=$(printf '%s' "$OWNER" | tr '[:upper:]' '[:lower:]')
                     default=$(scripts/flavors.sh list | head -n1)
                     controller=true; runner=true; reason="$EVENT"
                     if [ "$EVENT" = schedule ]; then
-                        controller=false
                         if [ "$SCHEDULE" = '17 4 * * 1' ]; then
                             reason="weekly refresh"
-                        elif docker manifest inspect "ghcr.io/${OWNER}/corral/runner:${default}-${version}" >/dev/null 2>&1; then
-                            runner=false; reason="runner ${version} is already built"
+                        elif docker manifest inspect "ghcr.io/${owner}/corral/runner:${default}-${version}" >/dev/null 2>&1; then
+                            controller=false; runner=false; reason="runner ${version} is already built"
                         else
-                            reason="new actions/runner release ${version}"
+                            controller=false; reason="new actions/runner release ${version}"
                         fi
                     fi
 
-                    # Docker Hub mirror, only when credentials are configured.
+                    # Docker Hub mirror, only when credentials are configured (never on pull requests).
                     hub_controller=""; hub_runner=""
-                    if [ "$HAS_DOCKERHUB" = true ] && [ -n "$DOCKERHUB_NAMESPACE" ]; then
-                        hub_controller='\ndocker.io/'"$DOCKERHUB_NAMESPACE"'/corral'
-                        hub_runner='\ndocker.io/'"$DOCKERHUB_NAMESPACE"'/corral-runner'
+                    if [ "$EVENT" != pull_request ] && [ "$HAS_DOCKERHUB" = true ] && [ -n "$DOCKERHUB_NAMESPACE" ]; then
+                        hub_controller="docker.io/${DOCKERHUB_NAMESPACE}/corral"
+                        hub_runner="docker.io/${DOCKERHUB_NAMESPACE}/corral-runner"
                         echo "::notice::also pushing to Docker Hub as ${DOCKERHUB_NAMESPACE}/corral and ${DOCKERHUB_NAMESPACE}/corral-runner"
                     fi
-                    export HUB_RUNNER="$hub_runner"
 
-                    entries=""
-                    if [ "$controller" = true ]; then
-                        entries='{"name":"controller","image":"controller","flavor":"","base":"","default":true,"tag_prefix":"","context":".","dockerfile":"controller/Dockerfile","images":"ghcr.io/'"$OWNER"'/corral'"$hub_controller"'"}'
-                    fi
-                    if [ "$runner" = true ]; then
-                        flavors=$(scripts/flavors.sh matrix | python3 -c 'import json,sys,os; o=os.environ["OWNER"]; hub=os.environ.get("HUB_RUNNER","").replace("\\n","\n"); print(",".join(json.dumps(dict(e, context="images", images=f"ghcr.io/{o}/corral/runner"+hub)) for e in json.load(sys.stdin)))')
-                        entries="${entries:+$entries,}$flavors"
-                    fi
-                    if [ -n "$entries" ]; then build=true; else build=false; fi
-                    echo "build=${build}" >> "$GITHUB_OUTPUT"
-                    echo "matrix={\"include\":[${entries}]}" >> "$GITHUB_OUTPUT"
+                    # Each target lists its image names one per line; the first is the
+                    # registry the merge job copies the per-platform digests from.
+                    targets=$(OWNER="$owner" CONTROLLER="$controller" RUNNER="$runner" HUB_CONTROLLER="$hub_controller" HUB_RUNNER="$hub_runner" \
+                        python3 -c '
+                    import json, os, subprocess
+                    e = os.environ
+                    def names(*n): return "\n".join(x for x in n if x)
+                    out = []
+                    if e["CONTROLLER"] == "true":
+                        out.append({"name": "controller", "image": "controller", "flavor": "", "base": "", "default": True,
+                                    "tag_prefix": "", "context": ".", "dockerfile": "controller/Dockerfile",
+                                    "images": names("ghcr.io/" + e["OWNER"] + "/corral", e["HUB_CONTROLLER"])})
+                    if e["RUNNER"] == "true":
+                        for f in json.loads(subprocess.check_output(["scripts/flavors.sh", "matrix"])):
+                            out.append(dict(f, context="images", images=names("ghcr.io/" + e["OWNER"] + "/corral/runner", e["HUB_RUNNER"])))
+                    print(json.dumps(out))
+                    ')
+                    if [ "$targets" = "[]" ]; then build=false; else build=true; fi
+                    platforms=$(jq -cn --arg arm "$ARM64_RUNNER" '[
+                        {platform: "linux/amd64", pair: "linux-amd64", runner: "ubuntu-latest"},
+                        {platform: "linux/arm64", pair: "linux-arm64", runner: $arm}]')
+                    {
+                        echo "runner_version=${version}"
+                        echo "build=${build}"
+                        echo "targets=${targets}"
+                        echo "platforms=${platforms}"
+                    } >> "$GITHUB_OUTPUT"
                     echo "::notice::${reason}: build=${build}, actions/runner ${version}"
 
-    build:
-        name: ${{ matrix.name }}
+    test:
+        name: Test
         needs: plan
         if: needs.plan.outputs.build == 'true'
-        runs-on: ubuntu-latest
+        uses: ./.github/workflows/ci.yml
+        permissions:
+            contents: read
+
+    build:
+        name: ${{ matrix.target.name }} (${{ matrix.platform.pair }})
+        needs: [ plan, test ]
+        runs-on: ${{ matrix.platform.runner }}
+        permissions:
+            contents: read
+            packages: write
         env:
-            HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_TOKEN != '' && vars.DOCKERHUB_NAMESPACE != '' }}
+            PUSH: ${{ github.event_name != 'pull_request' }}
+            HAS_DOCKERHUB: ${{ github.event_name != 'pull_request' && secrets.DOCKERHUB_TOKEN != '' && vars.DOCKERHUB_NAMESPACE != '' }}
         strategy:
             fail-fast: false
-            matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+            matrix:
+                target: ${{ fromJSON(needs.plan.outputs.targets) }}
+                platform: ${{ fromJSON(needs.plan.outputs.platforms) }}
         steps:
             -   uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+                with:
+                    persist-credentials: false
 
-            -   uses: docker/setup-qemu-action@96fe6ef7f33517b61c61be40b68a1882f3264fb8 # v4.2.0
-            -   uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+            -   uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-            -   uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+            -   uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+                if: env.PUSH == 'true'
                 with:
                     registry: ghcr.io
                     username: ${{ github.actor }}
@@ -134,7 +185,139 @@ jobs:
 
             -   name: Log in to Docker Hub
                 if: env.HAS_DOCKERHUB == 'true'
-                uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+                uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+                with:
+                    username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
+                    password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+            # Same tag rules as the merge job: only the version (controller
+            # VERSION build argument), labels and manifest annotations are used here.
+            -   name: Image metadata
+                id: meta
+                uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+                env:
+                    DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest
+                with:
+                    images: ${{ matrix.target.images }}
+                    tags: &tags |
+                        type=ref,event=branch,enable=${{ matrix.target.image == 'controller' }}
+                        type=ref,event=pr,enable=${{ matrix.target.image == 'controller' }}
+                        type=raw,value=${{ matrix.target.flavor || 'none' }},enable=${{ matrix.target.image == 'runner' && github.ref == 'refs/heads/main' }}
+                        type=raw,value=${{ matrix.target.flavor || 'none' }}-${{ needs.plan.outputs.runner_version }},enable=${{ matrix.target.image == 'runner' && github.ref == 'refs/heads/main' }}
+                        type=sha,prefix=${{ matrix.target.tag_prefix }}sha-
+                        type=semver,pattern={{version}},prefix=${{ matrix.target.tag_prefix }}
+                        type=semver,pattern={{major}}.{{minor}},prefix=${{ matrix.target.tag_prefix }}
+                        type=raw,value=latest,enable=${{ matrix.target.default && github.ref == 'refs/heads/main' }}
+                    labels: &labels |
+                        org.opencontainers.image.licenses=Apache-2.0
+
+            -   name: Build and push by digest
+                id: build
+                uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+                with:
+                    context: ${{ matrix.target.context }}
+                    file: ${{ matrix.target.dockerfile }}
+                    platforms: ${{ matrix.platform.platform }}
+                    tags: ${{ matrix.target.images }}
+                    labels: ${{ steps.meta.outputs.labels }}
+                    annotations: ${{ steps.meta.outputs.annotations }}
+                    # Pull requests load the image into the runner's Docker for the smoke test.
+                    outputs: ${{ env.PUSH == 'true' && 'type=image,push-by-digest=true,name-canonical=true,push=true' || 'type=docker' }}
+                    build-args: |
+                        VERSION=${{ steps.meta.outputs.version }}
+                        GITHUB_RUNNER_VERSION=${{ needs.plan.outputs.runner_version }}
+                        BASE_IMAGE=${{ matrix.target.base || 'ubuntu:26.04' }}
+                        FLAVOR=${{ matrix.target.flavor || 'ubuntu' }}
+                    pull: true
+                    cache-from: type=gha,scope=${{ matrix.target.name }}-${{ matrix.platform.pair }}
+                    cache-to: ${{ env.PUSH == 'true' && format('type=gha,scope={0}-{1},mode=max', matrix.target.name, matrix.platform.pair) || '' }}
+                    provenance: ${{ env.PUSH == 'true' && 'mode=max' || 'false' }}
+                    sbom: ${{ env.PUSH == 'true' }}
+
+            -   name: Smoke test
+                if: env.PUSH != 'true'
+                env:
+                    IMAGE: ${{ steps.build.outputs.imageid }}
+                    TARGET: ${{ matrix.target.image }}
+                    FLAVOR: ${{ matrix.target.flavor }}
+                run: |
+                    if [ "$TARGET" = controller ]; then
+                        # Start it against this runner's Docker (GitHub calls fail harmlessly with a
+                        # dummy token): it must come up, negotiate the API and pass its own healthcheck.
+                        docker run -d --name corral-smoke -v /var/run/docker.sock:/var/run/docker.sock \
+                            -e GITHUB_PAT=dummy -e GITHUB_OWNER=example-org -e RUNNER_COUNT=0 -e RUNNER_IMAGE=alpine:3.25 "$IMAGE"
+                        ok=false
+                        for _ in $(seq 1 30); do
+                            if docker exec corral-smoke controller healthcheck; then ok=true; break; fi
+                            sleep 1
+                        done
+                        docker logs corral-smoke
+                        docker rm -f corral-smoke >/dev/null
+                        [ "$ok" = true ] || { echo "::error::the controller never became healthy"; exit 1; }
+                        echo "smoke ok: controller"
+                        exit 0
+                    fi
+                    # The listener must start (registration skipped) and the OS labels must be right.
+                    docker run --rm -e RUNNER_REGISTER_TO=example-org --entrypoint bash "$IMAGE" -c \
+                        'echo "{}" > .runner; timeout 20 /usr/local/bin/entrypoint.sh > /tmp/out 2>&1; s=$?;
+                         grep -q "Started listener process" /tmp/out && [ $s -eq 124 ] || { cat /tmp/out; exit 1; }'
+                    labels=$(docker run --rm --entrypoint bash "$IMAGE" -c \
+                        'RUNNER_TOKEN=bogus RUNNER_REGISTER_TO=example-org bash -x /usr/local/bin/entrypoint.sh 2>&1 | grep -- "^+ ./config.sh" | grep -o -- "--labels [^ ]*"' || true)
+                    grep -q -- "--labels ${FLAVOR}," <<< "$labels" || { echo "unexpected labels: '${labels}'"; exit 1; }
+                    docker run --rm --entrypoint bash "$IMAGE" -c 'gh --version && docker --version && zstd --version && tini --version'
+                    echo "smoke ok: ${FLAVOR} (${labels})"
+
+            -   name: Export digest
+                if: env.PUSH == 'true'
+                env:
+                    DIGEST: ${{ steps.build.outputs.digest }}
+                run: |
+                    mkdir -p "${RUNNER_TEMP}/digests"
+                    touch "${RUNNER_TEMP}/digests/${DIGEST#sha256:}"
+
+            -   name: Upload digest
+                if: env.PUSH == 'true'
+                uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+                with:
+                    # "_" cannot occur in target names, so one target's pattern never matches another's.
+                    name: digests-${{ matrix.target.name }}_${{ matrix.platform.pair }}
+                    path: ${{ runner.temp }}/digests/*
+                    if-no-files-found: error
+                    retention-days: 1
+
+    merge:
+        name: ${{ matrix.target.name }} (tag)
+        needs: [ plan, build ]
+        if: github.event_name != 'pull_request'
+        runs-on: ubuntu-latest
+        permissions:
+            contents: read
+            packages: write
+        env:
+            HAS_DOCKERHUB: ${{ secrets.DOCKERHUB_TOKEN != '' && vars.DOCKERHUB_NAMESPACE != '' }}
+        strategy:
+            fail-fast: false
+            matrix:
+                target: ${{ fromJSON(needs.plan.outputs.targets) }}
+        steps:
+            -   name: Download digests
+                uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+                with:
+                    path: ${{ runner.temp }}/digests
+                    pattern: digests-${{ matrix.target.name }}_*
+                    merge-multiple: true
+
+            -   uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+            -   uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+                with:
+                    registry: ghcr.io
+                    username: ${{ github.actor }}
+                    password: ${{ secrets.GITHUB_TOKEN }}
+
+            -   name: Log in to Docker Hub
+                if: env.HAS_DOCKERHUB == 'true'
+                uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
                 with:
                     username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
                     password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -143,36 +326,34 @@ jobs:
                 id: meta
                 uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
                 env:
-                    DOCKER_METADATA_ANNOTATIONS_LEVELS: manifest,index
+                    DOCKER_METADATA_ANNOTATIONS_LEVELS: index
                 with:
-                    images: ${{ matrix.images }}
-                    tags: |
-                        type=ref,event=branch,enable=${{ matrix.image == 'controller' }}
-                        type=raw,value=${{ matrix.flavor || 'none' }},enable=${{ matrix.image == 'runner' && github.ref == 'refs/heads/main' }}
-                        type=raw,value=${{ matrix.flavor || 'none' }}-${{ needs.plan.outputs.runner_version }},enable=${{ matrix.image == 'runner' && github.ref == 'refs/heads/main' }}
-                        type=sha,prefix=${{ matrix.tag_prefix }}sha-
-                        type=semver,pattern={{version}},prefix=${{ matrix.tag_prefix }}
-                        type=semver,pattern={{major}}.{{minor}},prefix=${{ matrix.tag_prefix }}
-                        type=raw,value=latest,enable=${{ matrix.default && github.ref == 'refs/heads/main' }}
-                    labels: |
-                        org.opencontainers.image.licenses=Apache-2.0
+                    images: ${{ matrix.target.images }}
+                    tags: *tags
+                    labels: *labels
 
-            -   name: Build and push
-                uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
-                with:
-                    context: ${{ matrix.context }}
-                    file: ${{ matrix.dockerfile }}
-                    platforms: linux/amd64,linux/arm64
-                    push: true
-                    tags: ${{ steps.meta.outputs.tags }}
-                    labels: ${{ steps.meta.outputs.labels }}
-                    annotations: ${{ steps.meta.outputs.annotations }}
-                    build-args: |
-                        VERSION=${{ steps.meta.outputs.version }}
-                        GITHUB_RUNNER_VERSION=${{ needs.plan.outputs.runner_version }}
-                        BASE_IMAGE=${{ matrix.base || 'ubuntu:26.04' }}
-                        FLAVOR=${{ matrix.flavor || 'ubuntu' }}
-                    cache-from: type=gha,scope=${{ matrix.name }}
-                    cache-to: type=gha,scope=${{ matrix.name }},mode=max
-                    provenance: false
-                    sbom: false
+            -   name: Create the multi-platform image and push its tags
+                working-directory: ${{ runner.temp }}/digests
+                env:
+                    IMAGES: ${{ matrix.target.images }}
+                run: |
+                    source=$(printf '%s\n' "$IMAGES" | head -n1)
+                    args=()
+                    while IFS= read -r tag; do args+=(--tag "$tag"); done < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+                    while IFS= read -r a; do args+=(--annotation "$a"); done < <(jq -r '.annotations[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+                    digests=()
+                    for d in *; do digests+=("${source}@sha256:${d}"); done
+                    [ "${#digests[@]}" -eq 2 ] || { echo "::error::expected 2 platform digests, got ${#digests[@]}"; exit 1; }
+                    docker buildx imagetools create "${args[@]}" "${digests[@]}"
+
+            -   name: Verify every tag
+                run: |
+                    while IFS= read -r tag; do
+                        platforms=$(docker buildx imagetools inspect --format '{{json .Manifest}}' "$tag" \
+                            | jq -r '[.manifests[].platform | select(. != null and .os != "unknown") | .os + "/" + .architecture] | sort | join(" ")')
+                        if [ "$platforms" != "linux/amd64 linux/arm64" ]; then
+                            echo "::error::${tag} has platforms '${platforms}', expected linux/amd64 and linux/arm64"
+                            exit 1
+                        fi
+                        echo "${tag}: ${platforms}"
+                    done < <(jq -r '.tags[]' <<< "$DOCKER_METADATA_OUTPUT_JSON")

@@ -18,7 +18,7 @@ CONTROLLER_IMAGE = $(REGISTRY)/$(NAMESPACE)
 RUNNER_IMAGE     = $(REGISTRY)/$(NAMESPACE)/runner
 
 .DEFAULT_GOAL := help
-.PHONY: help up down update ps logs test test-controller test-runner test-flavors build build-controller build-runner build-runners smoke-runner login push push-runner runner-version
+.PHONY: help up down update ps logs test test-controller test-runner test-flavors lint build build-controller build-runner build-runners smoke-runner login push push-runner runner-version
 
 help: ## Show this help
 	@echo "corral"
@@ -58,6 +58,15 @@ test-runner: ## Hermetic tests for the runner entrypoint
 
 test-flavors: ## Tests for the flavor catalog script
 	bash scripts/test/flavors_test.sh
+
+lint: ## golangci-lint, govulncheck, shellcheck, hadolint and actionlint (the same versions as CI, run in containers)
+	docker run --rm -v "$(CURDIR)/controller:/src" -w /src golangci/golangci-lint:v2.16.0 golangci-lint run ./...
+	cd controller && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+	docker run --rm -v "$(CURDIR):/mnt:ro" -w /mnt koalaman/shellcheck:v0.12.0 \
+		images/entrypoint.sh images/apt-install images/test/entrypoint_test.sh scripts/flavors.sh scripts/test/flavors_test.sh
+	docker run --rm -i -v "$(CURDIR)/.hadolint.yaml:/.config/hadolint.yaml:ro" hadolint/hadolint:v2.16.1 < controller/Dockerfile
+	docker run --rm -i -v "$(CURDIR)/.hadolint.yaml:/.config/hadolint.yaml:ro" hadolint/hadolint:v2.16.1 < images/Dockerfile
+	docker run --rm -v "$(CURDIR):/repo:ro" -w /repo rhysd/actionlint:1.7.12 -color
 
 build: build-controller build-runner ## Build the controller and the default runner flavor for the local platform
 

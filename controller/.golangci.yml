@@ -1,0 +1,34 @@
+# golangci-lint v2 configuration (CI: .github/workflows/ci.yml, locally: make lint).
+version: "2"
+
+linters:
+    default: standard # errcheck, govet, ineffassign, staticcheck, unused
+    enable:
+        - copyloopvar
+        - errorlint
+        - gocritic
+        - gosec
+        - misspell
+        - nilerr
+        - noctx
+        - nolintlint
+        - perfsprint
+        - unconvert
+        - usestdlibvars
+        - wastedassign
+    settings:
+        gosec:
+            excludes:
+                - G304 # settings and flavor files are read from operator-configured paths by design
+                - G703 # same: the settings path comes from DATA_DIR
+    exclusions:
+        presets:
+            - std-error-handling
+        rules:
+            - path: _test\.go
+              linters: [ gosec, noctx ]
+
+formatters:
+    enable:
+        - gofmt
+        - goimports
