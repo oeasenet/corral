@@ -16,7 +16,7 @@ type controllerEnv struct {
 	Port             string
 	DataDir          string
 	DockerHost       string
-	DockerAPIVersion string
+	DockerAPIVersion string // empty: negotiated with the daemon
 	GitHubAPI        string
 	FlavorsDir       string
 }
@@ -44,7 +44,7 @@ func loadControllerConfig(environ []string) (controllerEnv, error) {
 		Port:             "8080",
 		DataDir:          "/data",
 		DockerHost:       "unix:///var/run/docker.sock",
-		DockerAPIVersion: "1.44",
+		DockerAPIVersion: "", // negotiated with the daemon
 		GitHubAPI:        "https://api.github.com",
 		FlavorsDir:       "/etc/corral/images",
 	}

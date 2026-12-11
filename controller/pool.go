@@ -24,12 +24,27 @@ const (
 	defaultGracefulStopSeconds = 900
 )
 
+// CacheMountPath is where a pool's shared cache (CacheVolume) appears in its runners.
+const CacheMountPath = "/cache"
+
+// cacheEnv points tools whose caches are safe to share between concurrent
+// jobs at the shared cache. A pool's extra_env can override or extend it.
+var cacheEnv = []string{
+	"CORRAL_CACHE_DIR=" + CacheMountPath,
+	"GOCACHE=" + CacheMountPath + "/go-build",
+	"GOMODCACHE=" + CacheMountPath + "/go-mod",
+	"GOLANGCI_LINT_CACHE=" + CacheMountPath + "/golangci-lint",
+	"npm_config_cache=" + CacheMountPath + "/npm",
+	"PIP_CACHE_DIR=" + CacheMountPath + "/pip",
+}
+
 // Pool names are short because they are embedded in runner names; flavor
 // names (images/<name>, image tags) may be longer. scripts/flavors.sh enforces
-// the same rule for flavors.
+// the same rule for flavors. Volume names follow Docker's own rule.
 var (
 	poolNamePattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,23}$`)
 	flavorNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+	volumeNamePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]+$`)
 )
 
 // Pool is one group of identical runners: a runtime environment plus the
@@ -46,6 +61,9 @@ type Pool struct {
 	WorkBase            string `json:"work_base"`
 	ExtraEnv            string `json:"extra_env"`
 	GracefulStopSeconds int    `json:"graceful_stop_seconds"`
+	// CacheVolume is a Docker volume name or an absolute host path mounted at
+	// CacheMountPath in every runner of the pool; empty disables it.
+	CacheVolume string `json:"cache_volume"`
 }
 
 // EffectiveImage is the image the pool's containers run: the override when
@@ -78,8 +96,11 @@ func (p Pool) Validate() error {
 	if p.GracefulStopSeconds < 0 {
 		return fmt.Errorf("pool %s: graceful stop seconds cannot be negative", p.Name)
 	}
-	if p.WorkBase != "" && !filepath.IsAbs(p.WorkBase) {
-		return fmt.Errorf("pool %s: work base must be an absolute host path", p.Name)
+	if p.WorkBase != "" && (!filepath.IsAbs(p.WorkBase) || strings.Contains(p.WorkBase, ":")) {
+		return fmt.Errorf("pool %s: work base must be an absolute host path without ':'", p.Name)
+	}
+	if err := validateCacheVolume(p.CacheVolume); err != nil {
+		return fmt.Errorf("pool %s: %w", p.Name, err)
 	}
 	for _, kv := range p.ExtraEnvList() {
 		key, _, ok := strings.Cut(kv, "=")
@@ -93,16 +114,39 @@ func (p Pool) Validate() error {
 	return nil
 }
 
+// validateCacheVolume accepts "", a Docker volume name or an absolute host path.
+func validateCacheVolume(v string) error {
+	switch {
+	case v == "":
+		return nil
+	case strings.HasPrefix(v, "/"):
+		if strings.Contains(v, ":") || filepath.Clean(v) == "/" {
+			return fmt.Errorf("cache volume %q: a host path must not be / or contain ':'", v)
+		}
+		return nil
+	case volumeNamePattern.MatchString(v):
+		return nil
+	}
+	return fmt.Errorf("cache volume %q must be a Docker volume name (letters, digits, '_', '.', '-'; 2+ characters) or an absolute host path", v)
+}
+
+// CacheIsVolume reports whether CacheVolume names a Docker volume (not a host path).
+func (p Pool) CacheIsVolume() bool {
+	return p.CacheVolume != "" && !strings.HasPrefix(p.CacheVolume, "/")
+}
+
 // Generation identifies the shape of a container built from this pool;
 // containers with a different generation are replaced. Name and count are
-// deliberately excluded.
+// deliberately excluded. Fields added after the first release are omitted
+// while empty, so upgrading the controller does not roll existing runners.
 func (p Pool) Generation() string {
 	shape := struct {
 		Image, Labels, Group    string
 		Ephemeral, DockerSocket bool
 		WorkBase, ExtraEnv      string
 		GracefulStopSeconds     int
-	}{p.EffectiveImage(), normalizeLabels(p.Labels), p.Group, p.Ephemeral, p.DockerSocket, p.WorkBase, p.ExtraEnv, p.GracefulStopSeconds}
+		CacheVolume             string `json:",omitempty"`
+	}{p.EffectiveImage(), normalizeLabels(p.Labels), p.Group, p.Ephemeral, p.DockerSocket, p.WorkBase, p.ExtraEnv, p.GracefulStopSeconds, p.CacheVolume}
 	data, _ := json.Marshal(shape)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:8])
@@ -136,5 +180,6 @@ func (p Pool) normalized() Pool {
 	p.Labels = normalizeLabels(p.Labels)
 	p.Group = strings.TrimSpace(p.Group)
 	p.WorkBase = strings.TrimSpace(p.WorkBase)
+	p.CacheVolume = strings.TrimSpace(p.CacheVolume)
 	return p
 }

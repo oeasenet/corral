@@ -275,13 +275,77 @@ func TestDashboard_RendersPoolsAndRunners(t *testing.T) {
 		t.Fatalf("dashboard: %d %s", rec.Code, rec.Header().Get("Content-Type"))
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"corral-ubuntu-ui0001", "example-org", DefaultRunnerImage, `"pools"`, "<script>"} {
+	for _, want := range []string{"corral-ubuntu-ui0001", "example-org", DefaultRunnerImage, `"pools"`, "<script nonce="} {
 		if !strings.Contains(body, want) {
 			t.Errorf("dashboard missing %q", want)
 		}
 	}
 	if strings.Contains(body, "</script><script>alert") {
 		t.Error("state JSON must be safely embedded")
+	}
+	// The inline script and style run under a per-request nonce and nothing else.
+	csp := rec.Header().Get("Content-Security-Policy")
+	_, after, _ := strings.Cut(csp, "'nonce-")
+	nonce, _, _ := strings.Cut(after, "'")
+	if nonce == "" || !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "frame-ancestors 'none'") {
+		t.Errorf("Content-Security-Policy: %q", csp)
+	}
+	if strings.Count(body, `nonce="`+nonce+`"`) != 2 {
+		t.Errorf("script and style must carry the CSP nonce %q", nonce)
+	}
+	if again := request(t, h, http.MethodGet, "/", "", ""); strings.Contains(again.Header().Get("Content-Security-Policy"), nonce) {
+		t.Error("the nonce must change on every request")
+	}
+	for k, v := range map[string]string{"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"} {
+		if got := rec.Header().Get(k); got != v {
+			t.Errorf("%s: %q, want %q", k, got, v)
+		}
+	}
+}
+
+func TestAPI_RejectsCrossOriginBrowserRequests(t *testing.T) {
+	h, r, _, _ := newTestServer(t, "")
+	before := count(r, "ubuntu")
+	// A page on another site posting to the API: the browser marks it cross-site.
+	req := httptest.NewRequest(http.MethodPost, "/api/pools/ubuntu/scale", strings.NewReader(`{"delta":1}`))
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("Origin", "https://evil.example")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || count(r, "ubuntu") != before {
+		t.Errorf("cross-site POST: %d, count %d -> %d", rec.Code, before, count(r, "ubuntu"))
+	}
+	// The dashboard's own requests (same origin) and API clients without browser headers still work.
+	req = httptest.NewRequest(http.MethodPost, "/api/pools/ubuntu/scale", strings.NewReader(`{"delta":1}`))
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("same-origin POST: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := request(t, h, http.MethodPost, "/api/pools/ubuntu/scale", `{"delta":1}`, ""); rec.Code != http.StatusOK {
+		t.Errorf("API client POST: %d %s", rec.Code, rec.Body.String())
+	}
+	// Reading is always allowed.
+	req = httptest.NewRequest(http.MethodGet, "/api/state", nil)
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Errorf("cross-site GET: %d", rec.Code)
+	}
+}
+
+func TestAPI_PutPoolSetsCacheVolume(t *testing.T) {
+	h, r, _, _ := newTestServer(t, "")
+	if rec := request(t, h, http.MethodPut, "/api/pools/ubuntu", `{"cache_volume":" corral-cache "}`, ""); rec.Code != http.StatusOK {
+		t.Fatalf("set cache: %d %s", rec.Code, rec.Body.String())
+	}
+	if p, _ := r.settings.Get().Pool("ubuntu"); p.CacheVolume != "corral-cache" {
+		t.Errorf("cache volume %q", p.CacheVolume)
+	}
+	if rec := request(t, h, http.MethodPut, "/api/pools/ubuntu", `{"cache_volume":"bad:name"}`, ""); rec.Code != http.StatusBadRequest {
+		t.Errorf("invalid cache volume: %d %s", rec.Code, rec.Body.String())
 	}
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -13,22 +14,33 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
+)
+
+// Engine API versions. corral speaks the newest version both sides support:
+// the daemon's own (from /_ping), capped at dockerAPIMax, the newest version
+// corral is tested against. Before the first Ping, or when the daemon does
+// not say, it uses dockerAPIFallback, the oldest version Docker Engine 29
+// still accepts. Every field corral reads and writes exists in all of them.
+const (
+	dockerAPIMax      = "1.56"
+	dockerAPIFallback = "1.44"
 )
 
 // DockerClient is a minimal Docker Engine API client (only what the
 // controller needs), speaking to the daemon over a unix socket or TCP.
 type DockerClient struct {
-	http *http.Client
-	base string
+	http    *http.Client
+	root    string       // scheme://host, without the version prefix
+	version atomic.Value // string: the API version in use
+	pinned  bool         // version given by the operator: no negotiation
 }
 
 // NewDockerClient accepts DOCKER_HOST-style values: unix:///path,
-// tcp://host:port, http(s)://host:port.
+// tcp://host:port, http(s)://host:port. An empty apiVersion is negotiated
+// with the daemon on Ping; a given one is used as is.
 func NewDockerClient(host, apiVersion string) (*DockerClient, error) {
-	if apiVersion == "" {
-		apiVersion = "1.44"
-	}
 	u, err := url.Parse(host)
 	if err != nil {
 		return nil, fmt.Errorf("invalid docker host %q: %w", host, err)
@@ -52,7 +64,51 @@ func NewDockerClient(host, apiVersion string) (*DockerClient, error) {
 	}
 	// No client-wide timeout: stops and pulls legitimately take minutes.
 	// Callers bound every call with a context.
-	return &DockerClient{http: &http.Client{Transport: transport}, base: base + "/v" + apiVersion}, nil
+	c := &DockerClient{http: &http.Client{Transport: transport}, root: base, pinned: apiVersion != ""}
+	if apiVersion == "" {
+		apiVersion = dockerAPIFallback
+	}
+	c.version.Store(strings.TrimPrefix(apiVersion, "v"))
+	return c, nil
+}
+
+// APIVersion is the Engine API version requests use.
+func (c *DockerClient) APIVersion() string { return c.version.Load().(string) }
+
+// base is the versioned URL prefix of every API call.
+func (c *DockerClient) base() string { return c.root + "/v" + c.APIVersion() }
+
+// negotiateAPIVersion picks the newest version both sides support: the
+// daemon's, capped at dockerAPIMax; dockerAPIFallback when the daemon's is
+// missing or malformed.
+func negotiateAPIVersion(daemon string) string {
+	dMajor, dMinor, ok := parseAPIVersion(daemon)
+	if !ok {
+		return dockerAPIFallback
+	}
+	maxMajor, maxMinor, _ := parseAPIVersion(dockerAPIMax)
+	if c := cmp.Compare(dMajor, maxMajor); c > 0 || (c == 0 && dMinor > maxMinor) {
+		return dockerAPIMax
+	}
+	return daemon
+}
+
+// parseAPIVersion splits "major.minor".
+func parseAPIVersion(v string) (major, minor int, ok bool) {
+	a, b, found := strings.Cut(v, ".")
+	if !found {
+		return 0, 0, false
+	}
+	major, err1 := strconv.Atoi(a)
+	minor, err2 := strconv.Atoi(b)
+	return major, minor, err1 == nil && err2 == nil
+}
+
+// closeBody discards what is left of a response and closes it, so the
+// connection can be reused.
+func closeBody(resp *http.Response) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<20))
+	_ = resp.Body.Close()
 }
 
 // Container is the subset of container information the controller uses.
@@ -112,7 +168,7 @@ func (c *DockerClient) do(ctx context.Context, method, path string, query url.Va
 		}
 		payload = bytes.NewReader(data)
 	}
-	u := c.base + path
+	u := c.base() + path
 	if len(query) > 0 {
 		u += "?" + query.Encode()
 	}
@@ -131,7 +187,7 @@ func (c *DockerClient) do(ctx context.Context, method, path string, query url.Va
 		return nil, fmt.Errorf("docker api %s %s: %w", method, path, err)
 	}
 	if resp.StatusCode >= 400 {
-		defer resp.Body.Close()
+		defer closeBody(resp)
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
 		var msg struct {
 			Message string `json:"message"`
@@ -146,22 +202,29 @@ func (c *DockerClient) do(ctx context.Context, method, path string, query url.Va
 }
 
 func decodeJSON(resp *http.Response, v any) error {
-	defer resp.Body.Close()
+	defer closeBody(resp)
 	return json.NewDecoder(resp.Body).Decode(v)
 }
 
-func drain(resp *http.Response) {
-	_, _ = io.Copy(io.Discard, resp.Body)
-	resp.Body.Close()
-}
-
-// Ping checks that the daemon is reachable.
+// Ping checks that the daemon is reachable and, unless the operator pinned
+// one, settles the API version: /_ping is unversioned and answers with the
+// daemon's newest version in the API-Version header.
 func (c *DockerClient) Ping(ctx context.Context) error {
-	resp, err := c.do(ctx, http.MethodGet, "/_ping", nil, nil, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.root+"/_ping", nil)
 	if err != nil {
 		return err
 	}
-	drain(resp)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("docker api GET /_ping: %w", err)
+	}
+	defer closeBody(resp)
+	if resp.StatusCode >= 400 {
+		return &DockerError{Status: resp.StatusCode, Message: "ping failed"}
+	}
+	if !c.pinned {
+		c.version.Store(negotiateAPIVersion(resp.Header.Get("API-Version")))
+	}
 	return nil
 }
 
@@ -297,7 +360,7 @@ func (c *DockerClient) StartContainer(ctx context.Context, id string) error {
 		}
 		return err
 	}
-	drain(resp)
+	closeBody(resp)
 	return nil
 }
 
@@ -311,7 +374,7 @@ func (c *DockerClient) StopContainer(ctx context.Context, id string, timeout tim
 		}
 		return err
 	}
-	drain(resp)
+	closeBody(resp)
 	return nil
 }
 
@@ -328,7 +391,7 @@ func (c *DockerClient) RemoveContainer(ctx context.Context, id string, force boo
 		}
 		return err
 	}
-	drain(resp)
+	closeBody(resp)
 	return nil
 }
 
@@ -355,14 +418,14 @@ func (c *DockerClient) PullImage(ctx context.Context, ref string, auth *Registry
 	}
 	headers := map[string]string{}
 	if auth != nil && auth.Username != "" {
-		raw, _ := json.Marshal(auth)
+		raw, _ := json.Marshal(auth) //nolint:gosec // G117: the daemon reads the credentials from this header by design
 		headers["X-Registry-Auth"] = base64.URLEncoding.EncodeToString(raw)
 	}
 	resp, err := c.do(ctx, http.MethodPost, "/images/create", q, nil, headers)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
+	defer closeBody(resp)
 	// The response is a stream of JSON progress messages; errors arrive in-band.
 	dec := json.NewDecoder(resp.Body)
 	for {
@@ -407,4 +470,19 @@ func (c *DockerClient) InspectImage(ctx context.Context, ref string) (ImageInfo,
 		return ImageInfo{}, fmt.Errorf("decode image inspect: %w", err)
 	}
 	return ImageInfo{ID: img.ID, Labels: img.Config.Labels}, nil
+}
+
+// CreateVolume creates a named local volume; creating one that exists is a
+// no-op (the daemon returns the existing volume).
+func (c *DockerClient) CreateVolume(ctx context.Context, name string, labels map[string]string) error {
+	body := struct {
+		Name   string
+		Labels map[string]string `json:",omitempty"`
+	}{Name: name, Labels: labels}
+	resp, err := c.do(ctx, http.MethodPost, "/volumes/create", nil, body, nil)
+	if err != nil {
+		return err
+	}
+	closeBody(resp)
+	return nil
 }

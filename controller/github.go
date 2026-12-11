@@ -106,7 +106,7 @@ func (g *GitHubClient) do(ctx context.Context, method, path string) (*http.Respo
 		return nil, fmt.Errorf("github api %s %s: %w", method, path, err)
 	}
 	if resp.StatusCode >= 400 {
-		defer resp.Body.Close()
+		defer closeBody(resp)
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 16<<10))
 		var body struct {
 			Message string `json:"message"`
@@ -198,7 +198,7 @@ func (g *GitHubClient) DeleteRunner(ctx context.Context, id int64) error {
 		}
 		return err
 	}
-	drain(resp)
+	closeBody(resp)
 	return nil
 }
 

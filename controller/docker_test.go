@@ -72,8 +72,8 @@ func TestNewDockerClient_ResolvesHosts(t *testing.T) {
 			t.Errorf("%s: unexpected error %v", host, err)
 			continue
 		}
-		if c.base != want {
-			t.Errorf("%s: base %q, want %q", host, c.base, want)
+		if c.base() != want {
+			t.Errorf("%s: base %q, want %q", host, c.base(), want)
 		}
 	}
 	if _, err := NewDockerClient("ftp://nope", "1.44"); err == nil {
@@ -314,5 +314,91 @@ func TestDockerErrors_IncludeDaemonMessage(t *testing.T) {
 	_, err := fd.client(t).CreateContainer(context.Background(), ContainerSpec{Name: "x", Image: "y"})
 	if err == nil || !strings.Contains(err.Error(), "name already in use") || !strings.Contains(err.Error(), "409") {
 		t.Errorf("error should carry status and daemon message, got: %v", err)
+	}
+}
+
+func TestPing_NegotiatesTheAPIVersion(t *testing.T) {
+	cases := []struct{ daemon, want string }{
+		{dockerAPIMax, dockerAPIMax},
+		{"1.99", dockerAPIMax},  // newer daemon: corral's newest
+		{"1.47", "1.47"},        // older daemon: the daemon's
+		{"2.1", dockerAPIMax},   // a future major version is newer too
+		{"", dockerAPIFallback}, // the daemon did not say
+		{"bogus", dockerAPIFallback},
+	}
+	for _, tc := range cases {
+		f := newFakeDocker(t, func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+			switch r.URL.Path {
+			case "/_ping":
+				if tc.daemon != "" {
+					w.Header().Set("API-Version", tc.daemon)
+				}
+				_, _ = w.Write([]byte("OK"))
+				return true
+			case "/v" + tc.want + "/containers/json":
+				_, _ = w.Write([]byte("[]"))
+				return true
+			}
+			return false
+		})
+		c, err := NewDockerClient("tcp://"+strings.TrimPrefix(f.URL, "http://"), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Ping(context.Background()); err != nil {
+			t.Fatalf("daemon %q: ping: %v", tc.daemon, err)
+		}
+		if c.APIVersion() != tc.want {
+			t.Errorf("daemon %q: negotiated %s, want %s", tc.daemon, c.APIVersion(), tc.want)
+		}
+		if _, err := c.ListContainers(context.Background(), managedFilter); err != nil {
+			t.Errorf("daemon %q: requests must use /v%s: %v", tc.daemon, tc.want, err)
+		}
+	}
+}
+
+func TestPing_KeepsAPinnedAPIVersion(t *testing.T) {
+	f := newFakeDocker(t, func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+		w.Header().Set("API-Version", "1.56")
+		_, _ = w.Write([]byte("OK"))
+		return true
+	})
+	c, _ := NewDockerClient("tcp://"+strings.TrimPrefix(f.URL, "http://"), "v1.45")
+	if err := c.Ping(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if c.APIVersion() != "1.45" {
+		t.Errorf("DOCKER_API_VERSION must win over negotiation: %s", c.APIVersion())
+	}
+}
+
+func TestPing_ReportsAnUnreachableDaemon(t *testing.T) {
+	f := newFakeDocker(t, func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+		http.Error(w, "nope", http.StatusInternalServerError)
+		return true
+	})
+	if err := f.client(t).Ping(context.Background()); err == nil {
+		t.Error("a failing ping must be an error")
+	}
+}
+
+func TestCreateVolume_SendsNameAndLabels(t *testing.T) {
+	f := newFakeDocker(t, func(w http.ResponseWriter, r *http.Request, _ []byte) bool {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1.44/volumes/create" {
+			w.WriteHeader(http.StatusCreated)
+			_, _ = w.Write([]byte(`{"Name":"corral-cache"}`))
+			return true
+		}
+		return false
+	})
+	if err := f.client(t).CreateVolume(context.Background(), "corral-cache", map[string]string{"corral.cache": "true"}); err != nil {
+		t.Fatal(err)
+	}
+	var body struct {
+		Name   string
+		Labels map[string]string
+	}
+	if err := json.Unmarshal(f.last().Body, &body); err != nil || body.Name != "corral-cache" || body.Labels["corral.cache"] != "true" {
+		t.Errorf("create volume body %s (%v)", f.last().Body, err)
 	}
 }

@@ -23,6 +23,7 @@ const (
 	labelEphemeral  = labelPrefix + "ephemeral"
 	labelTarget     = labelPrefix + "target"
 	labelPool       = labelPrefix + "pool"
+	labelCache      = labelPrefix + "cache"
 	// Set on the images by the Dockerfile; Docker copies them onto containers.
 	labelFlavor        = labelPrefix + "flavor"
 	labelRunnerVersion = labelPrefix + "runner-version"
@@ -38,6 +39,7 @@ type dockerAPI interface {
 	RemoveContainer(ctx context.Context, id string, force bool) error
 	PullImage(ctx context.Context, ref string, auth *RegistryAuth) error
 	InspectImage(ctx context.Context, ref string) (ImageInfo, error)
+	CreateVolume(ctx context.Context, name string, labels map[string]string) error
 }
 
 type githubAPI interface {
@@ -64,6 +66,18 @@ type drainInfo struct {
 	Started time.Time
 }
 
+// snapshotGitHubMaxAge is how old a GitHub runner list the dashboard may be
+// shown. Every open dashboard polls; sharing one recent list keeps the PAT's
+// rate limit for the reconcile loop, which always asks GitHub afresh.
+const snapshotGitHubMaxAge = 15 * time.Second
+
+// githubList is the most recent answer to ListRunners.
+type githubList struct {
+	runners []Runner
+	err     error
+	at      time.Time
+}
+
 // Reconciler keeps the set of runner containers equal to the desired state.
 type Reconciler struct {
 	docker   dockerAPI
@@ -77,6 +91,10 @@ type Reconciler struct {
 	dmu      sync.Mutex // guards draining
 	draining map[string]drainInfo
 	drainWG  sync.WaitGroup
+
+	ghMu     sync.Mutex // guards ghList; held while GitHub is asked
+	ghList   githubList
+	ghMaxAge time.Duration // snapshot reuse window (snapshotGitHubMaxAge)
 
 	wake         chan struct{}
 	pulling      atomic.Bool
@@ -103,6 +121,7 @@ func NewReconciler(docker dockerAPI, github githubAPI, settings *SettingsStore, 
 	r := &Reconciler{
 		docker: docker, github: github, settings: settings, cfg: cfg, events: events,
 		draining: map[string]drainInfo{},
+		ghMaxAge: snapshotGitHubMaxAge,
 		wake:     make(chan struct{}, 1),
 		now:      time.Now,
 	}
@@ -182,6 +201,22 @@ func (r *Reconciler) listManaged(ctx context.Context) ([]Container, error) {
 	return r.docker.ListContainers(ctx, managedFilter)
 }
 
+// listGitHubRunners returns the target's registered runners, reusing a list
+// younger than maxAge (0 always asks GitHub). Concurrent callers share one
+// request. An answer cut short by the caller's own context is not kept.
+func (r *Reconciler) listGitHubRunners(ctx context.Context, maxAge time.Duration) ([]Runner, error) {
+	r.ghMu.Lock()
+	defer r.ghMu.Unlock()
+	if maxAge > 0 && !r.ghList.at.IsZero() && time.Since(r.ghList.at) < maxAge {
+		return r.ghList.runners, r.ghList.err
+	}
+	runners, err := r.github.ListRunners(ctx)
+	if ctx.Err() == nil {
+		r.ghList = githubList{runners: runners, err: err, at: time.Now()}
+	}
+	return runners, err
+}
+
 // poolOf returns the pool a container belongs to. Containers created before
 // pools existed carry no pool label and belong to the first pool.
 func poolOf(c Container, s Settings) string {
@@ -208,7 +243,7 @@ func (r *Reconciler) Reconcile(ctx context.Context) error {
 		r.events.Errorf("docker: list containers: %v", err)
 		return err
 	}
-	ghRunners, ghErr := r.github.ListRunners(ctx)
+	ghRunners, ghErr := r.listGitHubRunners(ctx, 0)
 	ghByName := map[string]Runner{}
 	if ghErr != nil {
 		if r.githubErr.Load().(string) == "" {
@@ -444,7 +479,13 @@ func (r *Reconciler) buildSpec(p Pool, gen, name, token string) ContainerSpec {
 		binds = append(binds, dir+":"+dir)
 		env = append(env, "RUNNER_WORKDIR="+dir)
 	}
-	env = append(env, p.ExtraEnvList()...)
+	if p.CacheVolume != "" {
+		binds = append(binds, p.CacheVolume+":"+CacheMountPath)
+		env = mergeEnv(env, cacheEnv...)
+	}
+	// Reserved keys cannot appear in ExtraEnv (Validate), so it only
+	// overrides the cache defaults.
+	env = mergeEnv(env, p.ExtraEnvList()...)
 
 	restart := "unless-stopped"
 	if p.Ephemeral {
@@ -469,8 +510,35 @@ func (r *Reconciler) buildSpec(p Pool, gen, name, token string) ContainerSpec {
 	}
 }
 
+// mergeEnv adds KEY=value entries to env; a key that is already there gets
+// the new value in place, so later sources win without duplicate keys (which
+// programs resolve inconsistently).
+func mergeEnv(env []string, entries ...string) []string {
+	index := make(map[string]int, len(env)+len(entries))
+	for i, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		index[k] = i
+	}
+	for _, kv := range entries {
+		k, _, _ := strings.Cut(kv, "=")
+		if i, ok := index[k]; ok {
+			env[i] = kv
+			continue
+		}
+		index[k] = len(env)
+		env = append(env, kv)
+	}
+	return env
+}
+
 func (r *Reconciler) createRunner(ctx context.Context, p Pool, gen string, existing map[string]bool) error {
 	name := r.newName(p.Name, existing)
+	if p.CacheIsVolume() {
+		// Docker would create it on first use too; creating it here labels it.
+		if err := r.docker.CreateVolume(ctx, p.CacheVolume, map[string]string{labelManaged: "true", labelCache: "true"}); err != nil {
+			return fmt.Errorf("cache volume %s: %w", p.CacheVolume, err)
+		}
+	}
 	token, err := r.github.RegistrationToken(ctx)
 	if err != nil {
 		return fmt.Errorf("registration token: %w", err)
@@ -752,7 +820,7 @@ func (r *Reconciler) Snapshot(ctx context.Context) (State, error) {
 		return st, err
 	}
 	ghByName := map[string]Runner{}
-	ghRunners, ghErr := r.github.ListRunners(ctx)
+	ghRunners, ghErr := r.listGitHubRunners(ctx, r.ghMaxAge)
 	if ghErr == nil {
 		for _, g := range ghRunners {
 			ghByName[g.Name] = g

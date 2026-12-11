@@ -3,8 +3,11 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,15 +23,18 @@ var templateFS embed.FS
 // Server exposes the dashboard and the JSON API.
 type Server struct {
 	rec      *Reconciler
-	password string
+	password [sha256.Size]byte // hash of ADMIN_PASSWORD, compared in constant time
+	authOn   bool
 	tmpl     *template.Template
 }
 
 // dashboardData is what the template receives: the state, plus the same
-// state as JSON for the client-side renderer.
+// state as JSON for the client-side renderer, and the CSP nonce of the
+// page's inline script and style.
 type dashboardData struct {
 	State
 	StateJSON template.JS
+	Nonce     string
 }
 
 func NewServer(rec *Reconciler, adminPassword string) (*Server, error) {
@@ -36,10 +42,12 @@ func NewServer(rec *Reconciler, adminPassword string) (*Server, error) {
 	if err != nil {
 		return nil, fmt.Errorf("parse dashboard template: %w", err)
 	}
-	return &Server{rec: rec, password: adminPassword, tmpl: tmpl}, nil
+	return &Server{rec: rec, password: sha256.Sum256([]byte(adminPassword)), authOn: adminPassword != "", tmpl: tmpl}, nil
 }
 
-// Handler returns the routes.
+// Handler returns the routes, behind cross-origin request protection (a
+// page on another site cannot make the browser change anything here) and
+// the security headers.
 func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", s.handleHealth)
@@ -54,15 +62,29 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("POST /api/runners/{name}/recreate", s.auth(s.handleRecreate))
 	mux.Handle("POST /api/pull", s.auth(s.handlePull))
 	mux.Handle("POST /api/reconcile", s.auth(s.handleReconcile))
-	return mux
+	return securityHeaders(http.NewCrossOriginProtection().Handler(mux))
+}
+
+// securityHeaders sets the headers every response carries; the dashboard
+// adds its Content-Security-Policy.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Cache-Control", "no-store")
+		next.ServeHTTP(w, r)
+	})
 }
 
 // auth enforces HTTP basic auth when a password is configured.
 func (s *Server) auth(next http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if s.password != "" {
+		if s.authOn {
 			_, pass, ok := r.BasicAuth()
-			if !ok || subtle.ConstantTimeCompare([]byte(pass), []byte(s.password)) != 1 {
+			sum := sha256.Sum256([]byte(pass))
+			if !ok || subtle.ConstantTimeCompare(sum[:], s.password[:]) != 1 {
 				w.Header().Set("WWW-Authenticate", `Basic realm="corral", charset="UTF-8"`)
 				http.Error(w, "authentication required (user: admin, password: ADMIN_PASSWORD)", http.StatusUnauthorized)
 				return
@@ -109,14 +131,25 @@ func (s *Server) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	// "</script>" inside strings would end the script element early.
 	safe := strings.ReplaceAll(string(raw), "</", `<\/`)
+	nonce := newNonce()
 	var buf bytes.Buffer
-	if err := s.tmpl.Execute(&buf, dashboardData{State: st, StateJSON: template.JS(safe)}); err != nil {
+	data := dashboardData{State: st, StateJSON: template.JS(safe), Nonce: nonce} //nolint:gosec // G203: JSON from json.Marshal with "</" escaped
+	if err := s.tmpl.Execute(&buf, data); err != nil {
 		log.Printf("render dashboard: %v", err)
 		http.Error(w, "failed to render dashboard", http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+nonce+"'; style-src 'nonce-"+nonce+"'; "+
+		"connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
 	_, _ = buf.WriteTo(w)
+}
+
+// newNonce returns a fresh random value for the page's Content-Security-Policy.
+func newNonce() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return base64.RawURLEncoding.EncodeToString(b)
 }
 
 func decodeStrict(body []byte, v any) error {
@@ -191,7 +224,7 @@ func (s *Server) handlePutPool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p, _ := applied.Pool(name)
-	s.rec.events.Infof("pool %s: runtime=%s image=%s count=%d labels=%q ephemeral=%v", p.Name, p.Runtime, p.EffectiveImage(), p.Count, p.Labels, p.Ephemeral)
+	s.rec.events.Infof("pool %s: runtime=%s image=%s count=%d labels=%q ephemeral=%v cache=%q", p.Name, p.Runtime, p.EffectiveImage(), p.Count, p.Labels, p.Ephemeral, p.CacheVolume)
 	s.rec.Wake()
 	writeJSON(w, http.StatusOK, p)
 }

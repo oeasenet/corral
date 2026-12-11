@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -34,7 +35,7 @@ type fakeDockerAPI struct {
 	nextID      int
 	maxAlive    int
 	stopBlock   chan struct{}
-	tokenErr    error
+	volumes     map[string]map[string]string
 }
 
 func newFakeDockerAPI() *fakeDockerAPI {
@@ -43,6 +44,7 @@ func newFakeDockerAPI() *fakeDockerAPI {
 		specs:       map[string]ContainerSpec{},
 		imageIDs:    map[string]string{DefaultRunnerImage: "sha256:current"},
 		imageLabels: map[string]map[string]string{},
+		volumes:     map[string]map[string]string{},
 	}
 }
 
@@ -166,6 +168,15 @@ func (f *fakeDockerAPI) InspectImage(_ context.Context, ref string) (ImageInfo, 
 	return ImageInfo{ID: f.imageIDs[ref], Labels: f.imageLabels[ref]}, nil
 }
 
+func (f *fakeDockerAPI) CreateVolume(_ context.Context, name string, labels map[string]string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, ok := f.volumes[name]; !ok {
+		f.volumes[name] = labels
+	}
+	return nil
+}
+
 func (f *fakeDockerAPI) stopCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -201,6 +212,7 @@ type fakeGitHubAPI struct {
 	tokenErr  error
 	deleted   []int64
 	listErr   error
+	listCalls int
 	latest    string
 	latestErr error
 }
@@ -218,6 +230,7 @@ func (g *fakeGitHubAPI) RegistrationToken(context.Context) (string, error) {
 func (g *fakeGitHubAPI) ListRunners(context.Context) ([]Runner, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.listCalls++
 	if g.listErr != nil {
 		return nil, g.listErr
 	}
@@ -401,6 +414,113 @@ func TestBuildSpec_EphemeralWorkBaseExtraEnvAndNoSocket(t *testing.T) {
 	}
 	if len(spec.Binds) != 1 || spec.Binds[0] != "/srv/gha/"+spec.Name+":/srv/gha/"+spec.Name {
 		t.Errorf("binds: %v (socket disabled, work base enabled)", spec.Binds)
+	}
+}
+
+func TestBuildSpec_SharedCacheVolume(t *testing.T) {
+	s := baseSettings(2)
+	s.Pools[0].CacheVolume = "corral-cache"
+	s.Pools[0].ExtraEnv = "GOCACHE=/cache/custom-go\nBUN_INSTALL_CACHE_DIR=/cache/bun"
+	r, d, _ := newTestReconciler(t, s)
+	reconcile(t, r)
+
+	if len(d.specs) != 2 {
+		t.Fatalf("expected 2 containers, got %d", len(d.specs))
+	}
+	if labels, ok := d.volumes["corral-cache"]; !ok || labels[labelManaged] != "true" || labels[labelCache] != "true" {
+		t.Errorf("the cache volume must be created with corral's labels: %v", d.volumes)
+	}
+	for _, spec := range d.specs {
+		if !slices.Contains(spec.Binds, "corral-cache:"+CacheMountPath) {
+			t.Errorf("%s: binds %v lack the cache volume", spec.Name, spec.Binds)
+		}
+		for key, want := range map[string]string{
+			"CORRAL_CACHE_DIR": "/cache", "GOMODCACHE": "/cache/go-mod", "npm_config_cache": "/cache/npm",
+			"PIP_CACHE_DIR": "/cache/pip", "GOLANGCI_LINT_CACHE": "/cache/golangci-lint",
+			// extra_env overrides a default and adds new ones
+			"GOCACHE": "/cache/custom-go", "BUN_INSTALL_CACHE_DIR": "/cache/bun",
+		} {
+			if got, _ := envValue(spec.Env, key); got != want {
+				t.Errorf("env %s: got %q, want %q", key, got, want)
+			}
+		}
+		keys := map[string]int{}
+		for _, kv := range spec.Env {
+			k, _, _ := strings.Cut(kv, "=")
+			keys[k]++
+		}
+		for k, n := range keys {
+			if n > 1 {
+				t.Errorf("env %s appears %d times", k, n)
+			}
+		}
+	}
+}
+
+func TestBuildSpec_SharedCacheHostPathIsBoundNotCreated(t *testing.T) {
+	s := baseSettings(1)
+	s.Pools[0].CacheVolume = "/srv/corral-cache"
+	r, d, _ := newTestReconciler(t, s)
+	reconcile(t, r)
+	if len(d.volumes) != 0 {
+		t.Errorf("a host path is not a volume: %v", d.volumes)
+	}
+	for _, spec := range d.specs {
+		if !slices.Contains(spec.Binds, "/srv/corral-cache:/cache") {
+			t.Errorf("binds %v", spec.Binds)
+		}
+	}
+}
+
+func TestBuildSpec_NoCacheNoCacheEnv(t *testing.T) {
+	r, d, _ := newTestReconciler(t, baseSettings(1))
+	reconcile(t, r)
+	for _, spec := range d.specs {
+		if _, ok := envValue(spec.Env, "GOCACHE"); ok || len(d.volumes) != 0 {
+			t.Errorf("no cache configured, yet env %v volumes %v", spec.Env, d.volumes)
+		}
+	}
+}
+
+func TestMergeEnv_LaterValuesReplaceInPlace(t *testing.T) {
+	got := mergeEnv([]string{"A=1", "B=2"}, "B=3", "C=4", "A=5", "C=6")
+	if want := []string{"A=5", "B=3", "C=6"}; !slices.Equal(got, want) {
+		t.Errorf("mergeEnv: %v, want %v", got, want)
+	}
+}
+
+func TestSnapshot_SharesRecentGitHubRunnerList(t *testing.T) {
+	r, _, g := newTestReconciler(t, baseSettings(0))
+	calls := func() int { g.mu.Lock(); defer g.mu.Unlock(); return g.listCalls }
+	reconcile(t, r) // the loop always asks GitHub
+	for range 5 {
+		if _, err := r.Snapshot(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if calls() != 1 {
+		t.Errorf("dashboard refreshes within %s must reuse the loop's list: %d GitHub calls", snapshotGitHubMaxAge, calls())
+	}
+	reconcile(t, r)
+	if calls() != 2 {
+		t.Errorf("the reconcile loop must not reuse a list: %d calls", calls())
+	}
+	r.ghMaxAge = 0
+	_, _ = r.Snapshot(context.Background())
+	if calls() != 3 {
+		t.Errorf("an expired list must be fetched again: %d calls", calls())
+	}
+}
+
+func TestListGitHubRunners_DoesNotKeepCanceledAnswers(t *testing.T) {
+	r, _, g := newTestReconciler(t, baseSettings(0))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	g.listErr = context.Canceled
+	_, _ = r.listGitHubRunners(ctx, time.Minute)
+	g.listErr = nil
+	if _, err := r.listGitHubRunners(context.Background(), time.Minute); err != nil {
+		t.Errorf("a canceled request must not be remembered: %v", err)
 	}
 }
 

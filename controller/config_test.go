@@ -26,7 +26,7 @@ func TestLoadControllerConfig_Defaults(t *testing.T) {
 	if cfg.PAT != "ghp_x" || cfg.Target.String() != "example-org" {
 		t.Errorf("basic: %+v", cfg)
 	}
-	if cfg.Port != "8080" || cfg.DataDir != "/data" || cfg.DockerHost != "unix:///var/run/docker.sock" || cfg.DockerAPIVersion != "1.44" || cfg.FlavorsDir != "/etc/corral/images" {
+	if cfg.Port != "8080" || cfg.DataDir != "/data" || cfg.DockerHost != "unix:///var/run/docker.sock" || cfg.DockerAPIVersion != "" || cfg.FlavorsDir != "/etc/corral/images" {
 		t.Errorf("service defaults: %+v", cfg)
 	}
 	if cfg.NamePrefix != "corral" || cfg.Interval != 30*time.Second || cfg.DockerSocket != "/var/run/docker.sock" {

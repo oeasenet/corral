@@ -82,6 +82,7 @@ func SettingsFromEnv(environ []string) Settings {
 	p.Ephemeral = parseBool(get("RUNNER_EPHEMERAL"), false)
 	p.DockerSocket = parseBool(get("RUNNER_DOCKER_SOCKET"), true)
 	p.WorkBase = get("RUNNER_WORK_BASE")
+	p.CacheVolume = get("RUNNER_CACHE_VOLUME")
 	if n, err := strconv.Atoi(get("RUNNER_GRACEFUL_STOP_TIMEOUT")); err == nil {
 		p.GracefulStopSeconds = n
 	}
@@ -298,7 +299,7 @@ func (st *SettingsStore) save(s Settings) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(st.path), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(st.path), 0o750); err != nil {
 		return fmt.Errorf("create settings directory: %w", err)
 	}
 	tmp := st.path + ".tmp"

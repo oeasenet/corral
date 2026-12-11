@@ -1,6 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -93,6 +96,7 @@ func TestPool_GenerationIgnoresNameAndCountOnly(t *testing.T) {
 		func(p *Pool) { p.WorkBase = "/srv/x" },
 		func(p *Pool) { p.ExtraEnv = "A=b" },
 		func(p *Pool) { p.GracefulStopSeconds = 1 },
+		func(p *Pool) { p.CacheVolume = "corral-cache" },
 	} {
 		p := base
 		mutate(&p)
@@ -119,5 +123,52 @@ func TestPool_ListsAndNormalization(t *testing.T) {
 	}
 	if (Pool{}).LabelList() != nil {
 		t.Error("empty labels must give a nil list")
+	}
+}
+
+func TestPool_CacheVolumeValidation(t *testing.T) {
+	for _, ok := range []string{"", "corral-cache", "cache_1.v2", "/srv/corral-cache", "/mnt/disk 2/cache"} {
+		p := goodPool()
+		p.CacheVolume = ok
+		if err := p.Validate(); err != nil {
+			t.Errorf("%q: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{"x", "-cache", "cache:/x", "relative/path", "/", "/srv/a:b", "has space"} {
+		p := goodPool()
+		p.CacheVolume = bad
+		if err := p.Validate(); err == nil {
+			t.Errorf("%q must be rejected", bad)
+		}
+	}
+	if !(Pool{CacheVolume: "corral-cache"}).CacheIsVolume() || (Pool{CacheVolume: "/srv/c"}).CacheIsVolume() || (Pool{}).CacheIsVolume() {
+		t.Error("CacheIsVolume: only volume names are volumes")
+	}
+	p := goodPool()
+	p.WorkBase = "/srv/a:b"
+	if err := p.Validate(); err == nil {
+		t.Error("a work base with ':' cannot be bound and must be rejected")
+	}
+}
+
+// Generations computed by earlier releases must not change when the pool has
+// no cache volume, or upgrading the controller would roll every runner.
+func TestPool_GenerationStableAcrossUpgrade(t *testing.T) {
+	p := goodPool()
+	legacy := struct {
+		Image, Labels, Group    string
+		Ephemeral, DockerSocket bool
+		WorkBase, ExtraEnv      string
+		GracefulStopSeconds     int
+	}{p.EffectiveImage(), normalizeLabels(p.Labels), p.Group, p.Ephemeral, p.DockerSocket, p.WorkBase, p.ExtraEnv, p.GracefulStopSeconds}
+	data, _ := json.Marshal(legacy)
+	sum := sha256.Sum256(data)
+	if want := hex.EncodeToString(sum[:8]); p.Generation() != want {
+		t.Errorf("generation %s, earlier releases computed %s", p.Generation(), want)
+	}
+	withCache := p
+	withCache.CacheVolume = "corral-cache"
+	if withCache.Generation() == p.Generation() {
+		t.Error("a cache volume must change the generation")
 	}
 }

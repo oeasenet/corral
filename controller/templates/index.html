@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>corral · {{.Target}}</title>
-<style>
+<style nonce="{{.Nonce}}">
 /* corral dashboard — light only. Calm control-panel look: soft gray page, white
    cards with hairline borders, one purple accent, pastel status pills. The only
    gradient is the brand mark. System fonts, no external assets. */
@@ -135,6 +135,7 @@ form.add-form label { min-width: 160px; }
 footer { margin-top: 36px; color: var(--faint); font-size: 12.5px; display: flex; gap: 12px; }
 #toast { position: fixed; bottom: 20px; right: 20px; background: var(--text); color: #fff; padding: 10px 14px; border-radius: 8px; display: none; max-width: 420px; font-size: 13px; box-shadow: var(--shadow); }
 #toast.bad { background: var(--bad); }
+.noscript { padding: 24px; }
 @media (max-width: 720px) {
     .stats { grid-template-columns: repeat(2, 1fr); }
     main { padding: 16px 14px 48px; }
@@ -169,8 +170,8 @@ footer { margin-top: 36px; color: var(--faint); font-size: 12.5px; display: flex
     <footer><span>corral {{.Version}}</span><span>·</span><a href="https://github.com/oeasenet/corral">source</a></footer>
 </main>
 <div id="toast" role="status"></div>
-<noscript><p style="padding:24px">This dashboard needs JavaScript.</p></noscript>
-<script>
+<noscript><p class="noscript">This dashboard needs JavaScript.</p></noscript>
+<script nonce="{{.Nonce}}">
 const INITIAL = {{.StateJSON}};
 const $ = (s, el) => (el || document).querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -224,11 +225,12 @@ function runtimeLabel(name) { return (current.runtimes || []).find(r => r.name =
 function poolForm(p) {
     return '<form class="pool-form" data-pool="' + esc(p.name) + '">' +
         '<label>Runtime <select name="runtime">' + runtimeOptions(p.runtime) + '</select></label>' +
-        '<label>Image override <span class="hint">empty = image of the runtime; pin e.g. …:ubuntu-2.336.0</span><input type="text" name="image" value="' + esc(p.image) + '"></label>' +
+        '<label>Image override <span class="hint">empty = image of the runtime; pin e.g. …:ubuntu-2.339.0</span><input type="text" name="image" value="' + esc(p.image) + '"></label>' +
         '<label>Labels <span class="hint">comma-separated; OS labels are added automatically</span><input type="text" name="labels" value="' + esc(p.labels) + '"></label>' +
         '<label>Runner group <span class="hint">organization runners only</span><input type="text" name="group" value="' + esc(p.group) + '"></label>' +
         '<label>Graceful stop (seconds) <input type="number" name="graceful_stop_seconds" min="0" value="' + esc(p.graceful_stop_seconds) + '"></label>' +
         '<label>Host work directory base <span class="hint">optional; enables volume mounts inside jobs</span><input type="text" name="work_base" value="' + esc(p.work_base) + '"></label>' +
+        '<label>Shared cache <span class="hint">Docker volume or host path at /cache in every runner (Go, npm, pip); empty = off</span><input type="text" name="cache_volume" placeholder="e.g. corral-cache" value="' + esc(p.cache_volume) + '"></label>' +
         '<label class="full">Extra environment <span class="hint">KEY=value per line</span><textarea name="extra_env">' + esc(p.extra_env) + '</textarea></label>' +
         '<label class="check"><input type="checkbox" name="docker_socket"' + (p.docker_socket ? ' checked' : '') + '> Mount the host Docker socket</label>' +
         '<label class="check"><input type="checkbox" name="ephemeral"' + (p.ephemeral ? ' checked' : '') + '> Ephemeral (one job per container)</label>' +
@@ -319,7 +321,7 @@ document.addEventListener('submit', (ev) => {
         act('PUT', '/api/pools/' + encodeURIComponent(f.dataset.pool), 'Pool saved', {
             runtime: f.runtime.value, image: f.image.value, labels: f.labels.value, group: f.group.value,
             graceful_stop_seconds: parseInt(f.graceful_stop_seconds.value, 10) || 0, work_base: f.work_base.value,
-            extra_env: f.extra_env.value, docker_socket: f.docker_socket.checked, ephemeral: f.ephemeral.checked,
+            cache_volume: f.cache_volume.value, extra_env: f.extra_env.value, docker_socket: f.docker_socket.checked, ephemeral: f.ephemeral.checked,
         });
     }
 });
