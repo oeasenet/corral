@@ -213,6 +213,17 @@ test_installs_additional_packages_before_registering() {
     [ -n "$config_line_no" ] && [ "$apt_line" -lt "$config_line_no" ] || fail "packages must be installed before registration"
 }
 
+test_additional_packages_use_apt_install_when_the_image_has_it() {
+    # shellcheck disable=SC2016  # $* and $FAKE_LOG must stay literal inside the fake script
+    printf '#!/usr/bin/env bash\necho "apt-install $*" >> "$FAKE_LOG"\n' > "$TMP/fakebin/apt-install"
+    chmod +x "$TMP/fakebin/apt-install"
+    export ADDITIONAL_PACKAGES=kubectl,awscli
+    run_entrypoint
+    assert_status 0
+    assert_log_contains "apt-install kubectl awscli"
+    assert_log_not_contains "apt-get install"
+}
+
 test_custom_github_url_for_enterprise() {
     export GITHUB_URL=https://github.example.com/
     run_entrypoint

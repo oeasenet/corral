@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/controller .
 
 # ---- runtime stage ---------------------------------------------------------
-FROM alpine:3.24
+FROM alpine:3.25
 
 LABEL org.opencontainers.image.source="https://github.com/oeasenet/corral" \
       org.opencontainers.image.description="corral: runs and manages GitHub Actions self-hosted runner containers through the Docker socket" \
@@ -43,6 +43,6 @@ ENV PORT=8080 \
 EXPOSE 8080
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD wget -qO- "http://127.0.0.1:${PORT}/health" >/dev/null || exit 1
+    CMD ["controller", "healthcheck"]
 
 ENTRYPOINT ["controller"]

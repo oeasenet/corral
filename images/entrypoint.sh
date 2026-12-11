@@ -60,10 +60,16 @@ cd "$RUNNER_HOME"
 if [ -n "${ADDITIONAL_PACKAGES:-}" ]; then
     packages=$(printf '%s' "$ADDITIONAL_PACKAGES" | tr ',' ' ')
     log "Installing additional packages: $packages"
-    apt-get update
-    # shellcheck disable=SC2086  # the package list is intentionally word-split
-    apt-get install -y --no-install-recommends $packages
-    apt-get clean
+    if command -v apt-install >/dev/null 2>&1; then
+        # corral images: update + install with retries for flaky mirrors.
+        # shellcheck disable=SC2086  # the package list is intentionally word-split
+        apt-install $packages
+    else
+        apt-get update
+        # shellcheck disable=SC2086
+        apt-get install -y --no-install-recommends $packages
+        apt-get clean
+    fi
 fi
 
 # --- registration ------------------------------------------------------------

@@ -1,0 +1,6 @@
+# hadolint (CI: .github/workflows/ci.yml). The images deliberately install the
+# latest packages of their base and are rebuilt weekly for OS patches, so
+# package versions are not pinned.
+ignored:
+    - DL3008 # pin versions in apt-get install
+    - DL3018 # pin versions in apk add
