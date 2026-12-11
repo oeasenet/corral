@@ -16,13 +16,17 @@
 #            RUNNER_WORKDIR, RUNNER_EPHEMERAL, RUNNER_DISABLE_UPDATE,
 #            RUNNER_GRACEFUL_STOP_TIMEOUT, ADDITIONAL_PACKAGES, ADDITIONAL_FLAGS,
 #            GITHUB_URL, RUNNER_AUTO_LABELS (default true: add the image flavor
-#            and OS as labels), RUNNER_OS_RELEASE (os-release path, for tests)
+#            and OS as labels), RUNNER_OS_RELEASE (os-release path, for tests),
+#            RUNNER_WORKER_MATCH (pgrep -f pattern of an in-flight job, default
+#            Runner.Worker; tests use a unique one, because a CI host running
+#            them has a Runner.Worker of its own)
 set -euo pipefail
 
 RUNNER_HOME="${RUNNER_HOME:-/actions-runner}"
 GITHUB_URL="${GITHUB_URL:-https://github.com}"
 RUNNER_WORKDIR="${RUNNER_WORKDIR:-_work}"
 RUNNER_GRACEFUL_STOP_TIMEOUT="${RUNNER_GRACEFUL_STOP_TIMEOUT:-900}"
+RUNNER_WORKER_MATCH="${RUNNER_WORKER_MATCH:-Runner.Worker}"
 
 log() { printf '[entrypoint] %s\n' "$*"; }
 die() { printf '[entrypoint] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -126,7 +130,7 @@ graceful_stop() {
     STOP_REQUESTED=1
     log "Stop requested"
     local waited=0
-    while pgrep -f Runner.Worker >/dev/null 2>&1; do
+    while pgrep -f "$RUNNER_WORKER_MATCH" >/dev/null 2>&1; do
         if [ "$waited" -ge "$RUNNER_GRACEFUL_STOP_TIMEOUT" ]; then
             log "A job is still running after ${RUNNER_GRACEFUL_STOP_TIMEOUT}s; stopping anyway"
             break

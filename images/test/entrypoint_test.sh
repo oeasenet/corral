@@ -71,6 +71,9 @@ EOF
     export PATH="$TMP/fakebin:$PATH"
     export RUNNER_REGISTER_TO=example-org
     export RUNNER_TOKEN=AREGTOKEN
+    # The fake job process gets a name of its own: a CI host running these tests
+    # has a real Runner.Worker, which the graceful stop would otherwise wait for.
+    export RUNNER_WORKER_MATCH="Runner.Worker.corral-test-$$-$RANDOM"
     unset RUNNER_NAME RUNNER_NAME_PREFIX RUNNER_LABELS RUNNER_GROUP RUNNER_WORKDIR RUNNER_EPHEMERAL \
         RUNNER_DISABLE_UPDATE ADDITIONAL_FLAGS ADDITIONAL_PACKAGES RUNNER_GRACEFUL_STOP_TIMEOUT GITHUB_URL
 }
@@ -251,7 +254,7 @@ test_graceful_stop_waits_for_running_job_then_stops_listener() {
     grep -q "RunnerService.js" "$FAKE_LOG" || { fail "listener never started"; kill "$entry_pid" 2>/dev/null; return; }
 
     # Simulate an in-flight job: the runner spawns Runner.Worker while a job runs.
-    bash -c 'exec -a Runner.Worker sleep 3' &
+    bash -c 'exec -a "$RUNNER_WORKER_MATCH" sleep 3' &
     job_pid=$!
     job_started=$(date +%s)
     sleep 0.3
@@ -272,7 +275,7 @@ test_graceful_stop_gives_up_waiting_after_timeout() {
     entry_pid=$!
     for _ in $(seq 1 50); do grep -q "RunnerService.js" "$FAKE_LOG" 2>/dev/null && break; sleep 0.1; done
 
-    bash -c 'exec -a Runner.Worker sleep 6' &
+    bash -c 'exec -a "$RUNNER_WORKER_MATCH" sleep 6' &
     job_pid=$!
     job_started=$(date +%s)
     sleep 0.3
